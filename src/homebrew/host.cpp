@@ -889,7 +889,8 @@ int main(int argc, char** argv) {
         cloud_sessions = std::make_unique<playden::LocalSessionRepository>(options->data_directory.string(), playden::LocalSessionRepository::DiagnosticReport{}, session_vault.get());
         cloud = std::make_unique<playden::steam::CloudService>(*cloud_runner, *cloud_sessions);
         account_saves = std::make_unique<playden::runtime::AccountSaves>(playden::steam::SteamCloudRunner::LooseFiles,
-            [log_directory](const std::string& line) { playden::app::AppendLogLine(log_directory, "cloud.log", line); });
+            [log_directory](const std::string& line) { playden::app::AppendLogLine(log_directory, "cloud.log", line); },
+            playden::steam::cloud::AccountKey);
         cloud->SetAccountSaves(account_saves.get(), playden::steam::cloud::AccountKey);
         simulation.SetLogDirectory(options->data_directory / "logs");
         // Exported recipes beside the logs, never in them; older versions' exports in the logs folder move once.

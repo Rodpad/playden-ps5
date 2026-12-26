@@ -1134,7 +1134,7 @@ struct Navigation {
     // which tab is focused there: 0 Home, 1 Library, 2 Downloads, 3 Saves, 4 Settings.
     bool tabs_focused = false;
     int tab_focus = 0;
-    // Saves tab: the filter (0 All, 1 Needs you, 2 In sync, 3 This console only, 4 Not installed)
+    // Saves tab: the filter (0 All, 1 Needs you, 2 In sync, 3 No Steam Cloud, 4 Not installed)
     // and the game its details page shows.
     int saves_filter = 0;
     // Friends tab (online-steam): the section its rail shows (0 Online, 1 In my games, 2 All).

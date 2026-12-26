@@ -4,6 +4,7 @@
 #include "runtime/account_saves.h"
 
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include <cstdio>
@@ -42,7 +43,7 @@ struct Console {
           std::vector<AccountSaves::LooseFile> files;
           if (fs::exists(from.game_root + "/save.dat")) files.push_back({true, "save.dat"});
           return files;
-        }) {
+        }, {}, [](std::uint64_t id) { return id == 1 ? kLuke : id == 2 ? kWife : std::string(); }) {
     set = {(root / "state/1145350").string(), (root / "bottle/library/prefixes/game").string(), (root / "game").string()};
     fs::create_directories(set.game_root);
     Bottle();
@@ -235,7 +236,87 @@ void FailureKeepsEverything() {
 
 }  // namespace
 
+constexpr const char* kSettings = "drive_c/playden/steamclient/steam_settings/configs.user.ini";
+
+// The first console test: a game without Steam Cloud, last played by one account, opened by the other. Nobody is asked,
+// the game's log is no save, and the registry where it keeps its progress follows the account.
+void LastPlayerOwnsUnrecordedSaves() {
+  Console console;
+  const auto user = console.set.prefix_root + "/" + kUser;
+  const auto registry = console.set.prefix_root + "/user.reg";
+  console.Write(user + "/AppData/LocalLow/Studio/Game/save.dat", "luke's");
+  console.Write(console.set.prefix_root + "/" + kSettings, "[user::general]\naccount_name=luke\naccount_steamid=1\nlanguage=english\n");
+  console.Write(registry,
+                "WINE REGISTRY Version 2\n;; All keys relative to \\\\User\\\\S-1-5-21-0-0-0-1000\n\n#arch=win64\n\n"
+                "[Control Panel\\\\Desktop] 1700000000\n\"FontSmoothing\"=\"2\"\n\n"
+                "[Software\\\\Studio\\\\Game] 1700000000\n\"Progress_h123\"=dword:00000007\n\n"
+                "[Software\\\\Wine\\\\DllOverrides] 1700000000\n\"dxgi\"=\"native\"\n\n"
+                "[Software\\\\Winery] 1700000000\n\"x\"=\"y\"\n");
+  const auto lukes_registry = console.Read(registry);
+
+  // The wife opens Playden: the saves are known to be Luke's, so she isn't asked and sees none of them.
+  auto claim = console.saves.Claim(console.set, kWife);
+  CHECK(claim.status == SaveClaim::kOurs && claim.switched && !claim.offered);
+  CHECK(!fs::exists(user + "/AppData/LocalLow/Studio"));
+  CHECK(console.saves.Owner(console.set) == kWife);
+  const auto hers = console.Read(registry);
+  CHECK(hers.find("Progress_h123") == std::string::npos && hers.find("Winery") == std::string::npos);
+  CHECK(hers.find("[Software\\\\Wine\\\\DllOverrides]") != std::string::npos && hers.find("FontSmoothing") != std::string::npos &&
+        hers.rfind("WINE REGISTRY Version 2", 0) == 0);
+  // She plays: her progress is hers.
+  console.Write(registry, hers + "\n[Software\\\\Studio\\\\Game] 1700000001\n\"Progress_h123\"=dword:00000001\n");
+  const auto her_registry = console.Read(registry);
+
+  // Luke is back: his save and his registry, byte for byte.
+  claim = console.saves.Claim(console.set, kLuke);
+  CHECK(claim.status == SaveClaim::kOurs && claim.switched);
+  CHECK(console.Read(user + "/AppData/LocalLow/Studio/Game/save.dat") == "luke's");
+  CHECK(console.Read(registry) == lukes_registry);
+  claim = console.saves.Claim(console.set, kWife);
+  CHECK(console.Read(registry) == her_registry);
+}
+
+// A game's log and the emulator's settings are not saves: with only those, nobody is asked whose they are.
+void LogsAreNotSaves() {
+  Console console;
+  const auto user = console.set.prefix_root + "/" + kUser;
+  console.Write(user + "/AppData/LocalLow/Studio/Game/Player.log", "log");
+  console.Write(user + "/AppData/LocalLow/Studio/Game/Player-prev.log", "log");
+  const auto claim = console.saves.Claim(console.set, kWife);
+  CHECK(claim.status == SaveClaim::kOurs && !claim.switched);
+}
+
+// Saves put away as nobody's by the build before this one (the first console test): the account whose Steam ID is on
+// them gets them back by itself, the other is not offered them, and the registry from before goes with them.
+void PutAwaySavesFindTheirOwner() {
+  Console console;
+  const auto user = console.set.prefix_root + "/" + kUser;
+  const auto registry = console.set.prefix_root + "/user.reg";
+  const auto unclaimed = console.set.state_root + "/accounts/unclaimed";
+  console.Write(registry, "WINE REGISTRY Version 2\n\n[Software\\\\Studio\\\\Game] 1700000000\n\"Progress\"=dword:00000007\n");
+  const auto lukes_registry = console.Read(registry);
+  struct timeval old[2] = {{1'700'000'000, 0}, {1'700'000'000, 0}};
+  CHECK(::utimes(registry.c_str(), old) == 0);
+  console.Write(unclaimed + "/user/AppData/LocalLow/Studio/Game/save.dat", "luke's");
+  console.Write(unclaimed + "/steam/settings/configs.user.ini", "[user::general]\naccount_steamid=1\n");
+  console.Write(console.set.state_root + "/saves-owner.txt", "version=1\nowner=" + kWife + "\ndeclined=" + kWife + "\n");
+
+  auto claim = console.saves.Claim(console.set, kWife);
+  CHECK(claim.status == SaveClaim::kOurs && !claim.offered);
+  CHECK(console.Read(registry).find("Progress") == std::string::npos);
+  CHECK(console.Read(unclaimed + "/registry") == lukes_registry);
+
+  claim = console.saves.Claim(console.set, kLuke);
+  CHECK(claim.status == SaveClaim::kOurs && claim.switched && !claim.offered);
+  CHECK(console.Read(user + "/AppData/LocalLow/Studio/Game/save.dat") == "luke's");
+  CHECK(console.Read(registry) == lukes_registry);
+  CHECK(!fs::exists(unclaimed + "/user"));
+}
+
 int main() {
+  LastPlayerOwnsUnrecordedSaves();
+  LogsAreNotSaves();
+  PutAwaySavesFindTheirOwner();
   EachAccountSeesItsOwnSaves();
   OlderSavesFollowTheirLastSync();
   UnknownOwnerIsAsked();

@@ -797,7 +797,7 @@ std::string version_date(std::int64_t time) {
     return stamp.substr(8, 2) + " " + kMonths[month - 1] + " " + stamp.substr(0, 4);
 }
 
-constexpr std::array<const char*, 5> kSavesFilters = {"All", "Needs you", "In sync", "This console only", "Not installed"};
+constexpr std::array<const char*, 5> kSavesFilters = {"All", "Needs you", "In sync", "No Steam Cloud", "Not installed"};
 
 // What the Saves tab says about one game's saves.
 struct SaveFacts {
@@ -861,7 +861,7 @@ SaveFacts save_facts(const LiveCloudGame* cloud, bool installed) {
             facts.needs_you = true;
             break;
         case CloudStatus::Failed: facts = {"Couldn't sync", "problem", cloud->message}; facts.needs_you = true; break;
-        case CloudStatus::Unsupported: facts = {"This console only", "quiet", "No Steam Cloud for this game"}; facts.local_only = true; break;
+        case CloudStatus::Unsupported: facts = {"No Steam Cloud", "quiet", "This game doesn't use Steam Cloud. Its saves stay on this console, apart for each account"}; facts.local_only = true; break;
         case CloudStatus::Waiting:
             facts = {installed ? "Cloud has saves" : "Cloud is newer", "quiet",
                      installed ? cloud->message : "They come down when you reinstall or press Sync now"};
@@ -11894,7 +11894,8 @@ void Simulation::rebuild_view() {
             add("saves-cloud-toggle", "Enable Cloud Saves", state_.cloud_off.count(id) ? "Off" : "On");
         if (!here && kept) {
             add("saves-leftover", "Remove leftover data…", format_bytes(kept->bytes) + " with saves").dangerous = true;
-        } else if (here && status != CloudStatus::Unsupported && status != CloudStatus::None) {
+        } else if (here && status != CloudStatus::Unsupported && status != CloudStatus::None && !(cloud && cloud->owner_unknown)) {
+            // Not while nobody is known to own them: they are answered for first, and put away rather than deleted.
             add("saves-delete", "Delete saves on this console…", "Cloud keeps its copy").dangerous = true;
         }
         if (view_.rows.empty()) row("saves-nothing", RowKind::Status, "Nothing to do", "").enabled = false;

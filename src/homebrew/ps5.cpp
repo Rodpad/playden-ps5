@@ -574,7 +574,7 @@ int main() {
         // Each Steam account's saves are kept apart (issue 290): the Cloud service and the runtime share the one that swaps them.
         playden::runtime::AccountSaves account_saves(playden::steam::SteamCloudRunner::LooseFiles, [](const std::string& line) {
             playden::app::AppendLogLine(log_root, "cloud.log", line);
-        });
+        }, playden::steam::cloud::AccountKey);
         cloud.SetAccountSaves(&account_saves, playden::steam::cloud::AccountKey);
         simulation.SetLogDirectory(log_root);
         // Playden's own update: it looks for a newer release on GitHub at startup, stages it on

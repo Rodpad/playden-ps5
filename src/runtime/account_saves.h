@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <mutex>
 #include <optional>
@@ -40,6 +41,9 @@ struct ClaimOptions {
 // the Steam emulator's storage, and the Cloud save files a game keeps elsewhere); every other account's wait in
 // <state_root>/accounts/<account key>, together with what Cloud sync knew about them. Claim swaps them.
 //
+// The bottle's user.reg (the Windows registry of the player, where some games keep settings and progress) is kept per
+// account too. An account without one gets a copy with every other program's keys left out.
+//
 // Nothing here deletes a save: what is in the way is put aside in the account's folder. A swap is written down first
 // (saves-owner.txt) and finished by the next Claim when Playden stopped in the middle. The caller makes sure the
 // game isn't running. Safe to call from several threads.
@@ -53,7 +57,11 @@ class AccountSaves {
   // The loose files of a game, from the Cloud index in `index_folder`; nothing when there is no index to tell.
   using LooseFiles = std::function<std::optional<std::vector<LooseFile>>(const SaveSet&, const std::string& index_folder)>;
 
-  explicit AccountSaves(LooseFiles loose = {}, std::function<void(const std::string&)> log = {});
+  // The key of a Steam ID, as Claim's `account`. With it, the Steam ID a game was last set up for (the emulator's
+  // configs.user.ini) says whose saves without a recorded owner are, and nobody is asked.
+  using AccountKey = std::function<std::string(std::uint64_t)>;
+
+  explicit AccountSaves(LooseFiles loose = {}, std::function<void(const std::string&)> log = {}, AccountKey key = {});
 
   // Puts `account`'s saves in place. `account` is an opaque key (steam::cloud::AccountKey), never a name or ID.
   ClaimResult Claim(const SaveSet& set, const std::string& account, const ClaimOptions& options = {});
@@ -79,6 +87,8 @@ class AccountSaves {
   static bool Save(const std::string& state_root, const State& state);
   std::vector<Item> Items(const SaveSet& set) const;
   bool HasSaves(const SaveSet& set) const;
+  std::string Hint(const std::string& prefix_root, const std::string& slot) const;
+  bool AdoptRegistry(const SaveSet& set, State* state, std::string* message);
   bool Swap(const SaveSet& set, State* state, const std::string& from, const std::string& to, const std::string& owner,
             std::string* message);
   bool Finish(const SaveSet& set, State* state, bool resuming, std::string* message);
@@ -91,6 +101,7 @@ class AccountSaves {
   std::mutex mutex_;
   LooseFiles loose_;
   std::function<void(const std::string&)> log_;
+  AccountKey key_;
 };
 
 }  // namespace playden::runtime

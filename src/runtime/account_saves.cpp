@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <utility>
 
@@ -26,6 +27,12 @@ constexpr const char* kUnclaimed = "unclaimed";  // the slot of saves nobody has
 constexpr const char* kUserFolder = "drive_c/users/prospero";
 constexpr const char* kEmulatorFolder = "drive_c/Program Files (x86)/Steam/userdata/0";
 constexpr const char* kSteamSignIn = "AppData/Local/Steam/local.vdf";
+constexpr const char* kRegistry = "user.reg";
+constexpr const char* kRegistryItem = "registry";
+// Where Playden writes the emulator's settings in a bottle (runtime/steamworks.cpp), with the Steam ID it was set up for.
+constexpr const char* kClientSettings = "drive_c/playden/steamclient/steam_settings/configs.user.ini";
+constexpr const char* kSettingsFile = "configs.user.ini";
+constexpr std::size_t kMaxRegistryBytes = 64u * 1024 * 1024;
 // What Cloud sync keeps about the saves in place (steam/backend/cloud_sync.cpp, steam/cloud_service.cpp).
 constexpr const char* kSyncFiles[] = {"cloud-baseline.txt", "cloud-index.txt", "cloud-status.txt", "cloud-restored.txt",
                                       "backup", "cloud-damaged"};
@@ -164,6 +171,9 @@ bool HasFiles(const std::string& folder, const std::string& relative = {}, int d
     if (child == "AppData/Local/Temp" || child == kSteamSignIn || name == "desktop.ini") continue;
     struct stat info {};
     if (!Exists(folder + "/" + child, &info)) continue;
+    // A game's log (Unity's Player.log) and the emulator's copy of its settings are no saves.
+    if (S_ISREG(info.st_mode) && (name == kSettingsFile || (name.size() > 4 && name.compare(name.size() - 4, 4, ".log") == 0)))
+      continue;
     if (S_ISREG(info.st_mode)) return true;
     if (S_ISDIR(info.st_mode) && HasFiles(folder, child, depth + 1)) return true;
   }
@@ -211,6 +221,79 @@ std::string BaselineAccount(const std::string& state_root) {
   return {};
 }
 
+// The Steam ID in an emulator settings file; 0 when there is none.
+std::uint64_t SettingsSteamId(const std::string& path) {
+  for (const auto& line : ReadLines(path)) {
+    if (line.rfind("account_steamid=", 0) != 0) continue;
+    const auto digits = line.substr(16);
+    if (digits.empty() || digits.size() > 20 || digits.find_first_not_of("0123456789") != std::string::npos) return 0;
+    return std::strtoull(digits.c_str(), nullptr, 10);
+  }
+  return 0;
+}
+
+// The Steam ID in the first emulator settings file below a folder; 0 when there is none.
+std::uint64_t FindSteamId(const std::string& folder, int depth = 0) {
+  if (depth > 4) return 0;
+  if (const auto id = SettingsSteamId(folder + "/" + kSettingsFile)) return id;
+  for (const auto& name : Names(folder))
+    if (IsFolder(folder + "/" + name))
+      if (const auto id = FindSteamId(folder + "/" + name, depth + 1)) return id;
+  return 0;
+}
+
+// Whether a registry key is kept for an account that gets a new registry: Windows' and the bottle's own, never a game's.
+bool SharedKey(const std::string& key) {
+  static const char* const kKept[] = {"Software\\\\Wine", "Software\\\\Microsoft", "Software\\\\Classes", "Software\\\\Policies",
+                                      "Software\\\\Valve", "Software\\\\Khronos"};
+  if (key.rfind("Software", 0) != 0 || (key.size() > 8 && key[8] != '\\')) return true;
+  if (key.size() == 8) return true;
+  for (const char* kept : kKept) {
+    const std::size_t size = std::strlen(kept);
+    if (key.compare(0, size, kept) == 0 && (key.size() == size || key[size] == '\\')) return true;
+  }
+  return false;
+}
+
+// Writes `to` as the registry `from` without the keys programs made: what a bottle nobody played in would hold.
+bool NewRegistry(const std::string& from, const std::string& to) {
+  struct stat info {};
+  if (!Exists(from, &info) || !S_ISREG(info.st_mode) || static_cast<std::uint64_t>(info.st_size) > kMaxRegistryBytes) return false;
+  FILE* in = std::fopen(from.c_str(), "rb");
+  if (!in) return false;
+  const auto temporary = to + ".playden-partial";
+  FILE* out = std::fopen(temporary.c_str(), "wb");
+  if (!out) {
+    std::fclose(in);
+    return false;
+  }
+  std::string line;
+  std::vector<char> block(kCopyBlock);
+  bool keep = true, ok = true, whole = true;
+  // A line longer than the block comes in pieces: only a piece that starts a line can start a key.
+  while (ok && std::fgets(block.data(), static_cast<int>(block.size()), in)) {
+    const std::size_t size = std::strlen(block.data());
+    if (whole && block[0] == '[') {
+      const char* end = std::strrchr(block.data(), ']');
+      keep = !end || SharedKey(std::string(block.data() + 1, static_cast<std::size_t>(end - block.data() - 1)));
+    }
+    whole = size > 0 && block[size - 1] == '\n';
+    if (keep) ok = std::fwrite(block.data(), 1, size, out) == size;
+  }
+  ok = ok && !std::ferror(in);
+  std::fclose(in);
+  ok = ok && std::fflush(out) == 0 && ::fchmod(::fileno(out), info.st_mode & 0777) == 0 && ::fsync(::fileno(out)) == 0;
+  ok = std::fclose(out) == 0 && ok;
+  if (!ok || std::rename(temporary.c_str(), to.c_str()) != 0) {
+    const int error = errno;
+    std::remove(temporary.c_str());
+    errno = error;
+    return false;
+  }
+  FlushFolder(Parent(to));
+  return true;
+}
+
 std::string SlotFolder(const std::string& state_root, const std::string& slot) {
   return state_root + "/" + kAccounts + "/" + slot;
 }
@@ -253,6 +336,7 @@ struct AccountSaves::State {
   std::string owner;
   bool uncertain = false;
   std::vector<std::string> declined;  // accounts that said the unclaimed saves aren't theirs
+  bool registry = false;  // user.reg is kept per account; without it, the one in place is from before it was
   // A swap under way: the slot the saves in place go to, the slot brought back, and whose that is.
   bool moving = false, parked = false;
   std::string from, to, next_owner;
@@ -264,8 +348,8 @@ struct AccountSaves::Item {
   bool save = false;  // saves themselves, rather than what sync knows about them
 };
 
-AccountSaves::AccountSaves(LooseFiles loose, std::function<void(const std::string&)> log)
-    : loose_(std::move(loose)), log_(std::move(log)) {}
+AccountSaves::AccountSaves(LooseFiles loose, std::function<void(const std::string&)> log, AccountKey key)
+    : loose_(std::move(loose)), log_(std::move(log)), key_(std::move(key)) {}
 
 void AccountSaves::Log(const std::string& line) const {
   if (log_) log_(line);
@@ -281,6 +365,7 @@ AccountSaves::State AccountSaves::Load(const std::string& state_root) {
     if (equals == std::string::npos) continue;
     const auto key = line.substr(0, equals), value = line.substr(equals + 1);
     if (key == "uncertain") state.uncertain = value == "1";
+    else if (key == "registry") state.registry = value == "1";
     else if (key == "parked") state.parked = value == "1";
     else if (!IsSlot(value)) continue;
     else if (key == "owner") state.owner = value;
@@ -298,6 +383,7 @@ bool AccountSaves::Save(const std::string& state_root, const State& state) {
   std::string text = "version=1\n";
   if (!state.owner.empty()) text += "owner=" + state.owner + "\n";
   if (state.uncertain) text += "uncertain=1\n";
+  if (state.registry) text += "registry=1\n";
   for (const auto& account : state.declined) text += "declined=" + account + "\n";
   if (state.moving) {
     text += "from=" + state.from + "\nto=" + state.to + "\nnext=" + state.next_owner + "\n";
@@ -325,6 +411,7 @@ std::vector<AccountSaves::Item> AccountSaves::Items(const SaveSet& set) const {
   if (!set.prefix_root.empty()) {
     items.push_back({"user", set.prefix_root + "/" + kUserFolder, true});
     items.push_back({"steam", set.prefix_root + "/" + kEmulatorFolder, true});
+    items.push_back({kRegistryItem, set.prefix_root + "/" + kRegistry, false});
   }
   if (const auto copies = CopiesFolder(set.prefix_root); !copies.empty()) items.push_back({"copies", copies, false});
   for (const char* name : kSyncFiles) items.push_back({std::string("sync/") + name, set.state_root + "/" + name, false});
@@ -446,6 +533,15 @@ bool AccountSaves::Finish(const SaveSet& set, State* state, bool resuming, std::
     }
   }
   if (!Restore(set, state->to, message)) return false;
+  // An account that never played here gets a registry without the other's games in it; a bottle is not started without one.
+  if (const auto live = set.prefix_root + "/" + kRegistry; !set.prefix_root.empty() && !Exists(live)) {
+    const auto parked = SlotFolder(set.state_root, state->from) + "/" + kRegistryItem;
+    if (Exists(parked) && !NewRegistry(parked, live)) {
+      *message = Why("The Windows registry for this account could not be made.");
+      return false;
+    }
+  }
+  state->registry = true;
   state->owner = state->next_owner;
   state->moving = state->parked = false;
   state->from.clear();
@@ -474,6 +570,60 @@ bool AccountSaves::Swap(const SaveSet& set, State* state, const std::string& fro
   return Finish(set, state, false, message);
 }
 
+// Whose the saves are, going by the Steam ID their game was last set up for: in the bottle (slot empty) or put away in
+// a slot. Empty when nothing says.
+std::string AccountSaves::Hint(const std::string& prefix_root, const std::string& slot) const {
+  if (!key_) return {};
+  std::uint64_t id = 0;
+  if (!slot.empty()) {
+    id = FindSteamId(slot + "/steam");
+  } else if (!prefix_root.empty()) {
+    id = FindSteamId(prefix_root + "/" + kEmulatorFolder);
+    if (!id) id = SettingsSteamId(prefix_root + "/" + kClientSettings);
+  }
+  if (!id) return {};
+  const auto key = key_(id);
+  return IsSlot(key) ? key : std::string();
+}
+
+// Saves swapped before the registry was: the one in place was last written by whoever played last. When that was
+// before the newest of the accounts put away, it is theirs and goes to them; the account in place gets a new one.
+bool AccountSaves::AdoptRegistry(const SaveSet& set, State* state, std::string* message) {
+  const auto live = set.prefix_root + "/" + kRegistry;
+  struct stat registry {};
+  std::string newest;
+  struct stat newest_info {};
+  if (Exists(live, &registry)) {
+    const auto accounts = set.state_root + "/" + kAccounts;
+    for (const auto& name : Names(accounts)) {
+      struct stat info {};
+      const auto slot = accounts + "/" + name;
+      if (!IsSlot(name) || name == state->owner || !Exists(slot, &info) || !S_ISDIR(info.st_mode)) continue;
+      if (!IsFolder(slot + "/user") && !IsFolder(slot + "/steam")) continue;
+      if (newest.empty() || info.st_mtime > newest_info.st_mtime) {
+        newest = slot;
+        newest_info = info;
+      }
+    }
+  }
+  if (!newest.empty() && !Exists(newest + "/" + kRegistryItem) && registry.st_mtime <= newest_info.st_mtime) {
+    const auto parked = newest + "/" + kRegistryItem;
+    if (!Move(live, parked) || !NewRegistry(parked, live)) {
+      // Back where it was: the bottle keeps a registry whatever happened.
+      if (!Exists(live) && Exists(parked)) Move(parked, live);
+      *message = Why("The Windows registry could not be kept apart for each account.");
+      return false;
+    }
+    Log("account saves registry given to the account that played last");
+  }
+  state->registry = true;
+  if (!Save(set.state_root, *state)) {
+    *message = Why("Whose saves these are could not be recorded.");
+    return false;
+  }
+  return true;
+}
+
 ClaimResult AccountSaves::Result(const SaveSet& set, const State& state, const std::string& account, bool switched) const {
   ClaimResult result;
   result.status = SaveClaim::kOurs;
@@ -482,6 +632,9 @@ ClaimResult AccountSaves::Result(const SaveSet& set, const State& state, const s
   const auto unclaimed = SlotFolder(set.state_root, kUnclaimed);
   for (const char* name : {"user", "steam", "files"}) result.offered = result.offered || IsFolder(unclaimed + "/" + name);
   if (std::find(state.declined.begin(), state.declined.end(), account) != state.declined.end()) result.offered = false;
+  // Known to be another account's: not this one's to take.
+  if (result.offered)
+    if (const auto hint = Hint({}, unclaimed); !hint.empty() && hint != account) result.offered = false;
   return result;
 }
 
@@ -507,6 +660,10 @@ ClaimResult AccountSaves::Claim(const SaveSet& set, const std::string& account, 
   }
   if (!state.known) {
     state.owner = BaselineAccount(set.state_root);
+    if (state.owner.empty() && !options.fresh) {
+      state.owner = Hint(set.prefix_root, {});
+      if (!state.owner.empty()) Log("account saves owner taken from the game's Steam settings");
+    }
     if (state.owner.empty()) {
       if (options.fresh || !HasSaves(set)) {
         state.owner = account;
@@ -519,8 +676,10 @@ ClaimResult AccountSaves::Claim(const SaveSet& set, const std::string& account, 
         return result;
       }
     }
+    state.registry = true;  // nothing was swapped yet: the registry in place is the owner's
     if (!Save(set.state_root, state)) return failed(Why("Whose saves these are could not be recorded."));
   }
+  if (!state.registry && !AdoptRegistry(set, &state, &message)) return failed(message);
   if (state.owner != account) {
     if (!Swap(set, &state, state.owner, account, account, &message)) return failed(message);
     Log("account saves switched");
@@ -529,6 +688,16 @@ ClaimResult AccountSaves::Claim(const SaveSet& set, const std::string& account, 
     // Files of the game's own folder that waited for the game to be installed again.
     if (!RestoreLoose(set, SlotFolder(set.state_root, account), &message)) return failed(message);
     ::rmdir(SlotFolder(set.state_root, account).c_str());
+  }
+  // Saves put away without an owner that the game's Steam settings say are this account's come back by themselves; what
+  // the account saved since is kept beside them.
+  if (const auto unclaimed = SlotFolder(set.state_root, kUnclaimed);
+      (IsFolder(unclaimed + "/user") || IsFolder(unclaimed + "/steam")) && Hint({}, unclaimed) == account) {
+    state.declined.clear();
+    if (!Swap(set, &state, FreeName(set.state_root + "/" + kAccounts, "replaced-"), kUnclaimed, account, &message))
+      return failed(message);
+    Log("account saves without an owner given back to the account that played them");
+    switched = true;
   }
   return Result(set, state, account, switched);
 }
@@ -587,7 +756,8 @@ void AccountSaves::Forget(const SaveSet& set, bool backups) {
 bool AccountSaves::InPlace(const SaveSet& set, const std::string& account) {
   std::lock_guard<std::mutex> lock(mutex_);
   const auto state = Load(set.state_root);
-  return state.known && !state.moving && state.owner == account && !IsFolder(SlotFolder(set.state_root, account) + "/files");
+  return state.known && state.registry && !state.moving && state.owner == account &&
+         !IsFolder(SlotFolder(set.state_root, account) + "/files") && !IsFolder(SlotFolder(set.state_root, kUnclaimed));
 }
 
 std::string AccountSaves::Owner(const SaveSet& set) {
