@@ -1813,6 +1813,21 @@ void live_cloud_saves() {
         check(cloud_choice && cloud_choice->value == "Downloads 1 save" && cloud_choice->tone.empty(), "Use Cloud saves says it downloads");
         check(local_choice && local_choice->value == "Deletes 1 save from Cloud" && local_choice->tone == "problem",
               "Use console saves says, in red, that it deletes the Cloud save");
+        // Deleting from Steam Cloud is never one press: it asks again, and Cancel sends nothing.
+        activate(model, "cloud-use-local");
+        check(model.TakeCloudRequests().empty() && model.state().navigation.modals.back().title == "Delete 1 save from Steam Cloud?" &&
+                  has_row(model, "cloud-delete-confirm"),
+              "a choice that deletes Cloud saves asks for its own confirmation");
+        activate(model, "cancel");
+        check(model.TakeCloudRequests().empty(), "canceling deletes nothing");
+        activate(model, "details-cloud");
+        activate(model, "cloud-use-local");
+        activate(model, "cloud-delete-confirm");
+        {
+            const auto sent = model.TakeCloudRequests();
+            check(sent.size() == 1 && sent[0].kind == CloudRequestKind::UseLocal, "the confirmed choice is sent");
+        }
+        activate(model, "details-cloud");
         // A check while it is open keeps it; settled without a choice (another device synced), it goes.
         auto checking = deleted;
         checking.status = CloudStatus::Checking;

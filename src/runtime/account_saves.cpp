@@ -294,6 +294,24 @@ bool NewRegistry(const std::string& from, const std::string& to) {
   return true;
 }
 
+// Before a bottle's registry is first split between accounts, a copy of it as it was is kept beside the saves' state,
+// for good: the console's own backup of something Playden never wrote to before.
+bool KeepFirstRegistry(const std::string& state_root, const std::string& prefix_root) {
+  struct stat info {};
+  const auto kept = state_root + "/registry-before-accounts";
+  if (prefix_root.empty() || !Exists(prefix_root + "/" + kRegistry, &info) || !S_ISREG(info.st_mode) || Exists(kept)) return true;
+  const auto temporary = kept + ".playden-partial";
+  if (!MakeFolders(state_root) || !CopyFile(prefix_root + "/" + kRegistry, temporary, info) ||
+      ::rename(temporary.c_str(), kept.c_str()) != 0) {
+    const int error = errno;
+    std::remove(temporary.c_str());
+    errno = error;
+    return false;
+  }
+  FlushFolder(state_root);
+  return true;
+}
+
 std::string SlotFolder(const std::string& state_root, const std::string& slot) {
   return state_root + "/" + kAccounts + "/" + slot;
 }
@@ -525,6 +543,10 @@ bool AccountSaves::Restore(const SaveSet& set, const std::string& name, std::str
 
 bool AccountSaves::Finish(const SaveSet& set, State* state, bool resuming, std::string* message) {
   if (!state->parked) {
+    if (!state->registry && !KeepFirstRegistry(set.state_root, set.prefix_root)) {
+      *message = Why("A copy of the Windows registry could not be kept, so nothing was moved.");
+      return false;
+    }
     if (!Park(set, state, resuming, message)) return false;
     state->parked = true;
     if (!Save(set.state_root, *state)) {
@@ -590,6 +612,10 @@ std::string AccountSaves::Hint(const std::string& prefix_root, const std::string
 // before the newest of the accounts put away, it is theirs and goes to them; the account in place gets a new one.
 bool AccountSaves::AdoptRegistry(const SaveSet& set, State* state, std::string* message) {
   const auto live = set.prefix_root + "/" + kRegistry;
+  if (!KeepFirstRegistry(set.state_root, set.prefix_root)) {
+    *message = Why("A copy of the Windows registry could not be kept, so nothing was moved.");
+    return false;
+  }
   struct stat registry {};
   std::string newest;
   struct stat newest_info {};
@@ -676,7 +702,6 @@ ClaimResult AccountSaves::Claim(const SaveSet& set, const std::string& account, 
         return result;
       }
     }
-    state.registry = true;  // nothing was swapped yet: the registry in place is the owner's
     if (!Save(set.state_root, state)) return failed(Why("Whose saves these are could not be recorded."));
   }
   if (!state.registry && !AdoptRegistry(set, &state, &message)) return failed(message);

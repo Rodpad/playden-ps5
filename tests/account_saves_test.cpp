@@ -260,6 +260,7 @@ void LastPlayerOwnsUnrecordedSaves() {
   CHECK(!fs::exists(user + "/AppData/LocalLow/Studio"));
   CHECK(console.saves.Owner(console.set) == kWife);
   const auto hers = console.Read(registry);
+  CHECK(console.Read(console.set.state_root + "/registry-before-accounts") == lukes_registry);  // as it was, for good
   CHECK(hers.find("Progress_h123") == std::string::npos && hers.find("Winery") == std::string::npos);
   CHECK(hers.find("[Software\\\\Wine\\\\DllOverrides]") != std::string::npos && hers.find("FontSmoothing") != std::string::npos &&
         hers.rfind("WINE REGISTRY Version 2", 0) == 0);
@@ -274,6 +275,7 @@ void LastPlayerOwnsUnrecordedSaves() {
   CHECK(console.Read(registry) == lukes_registry);
   claim = console.saves.Claim(console.set, kWife);
   CHECK(console.Read(registry) == her_registry);
+  CHECK(console.Read(console.set.state_root + "/registry-before-accounts") == lukes_registry);
 }
 
 // A game's log and the emulator's settings are not saves: with only those, nobody is asked whose they are.
@@ -305,6 +307,7 @@ void PutAwaySavesFindTheirOwner() {
   CHECK(claim.status == SaveClaim::kOurs && !claim.offered);
   CHECK(console.Read(registry).find("Progress") == std::string::npos);
   CHECK(console.Read(unclaimed + "/registry") == lukes_registry);
+  CHECK(console.Read(console.set.state_root + "/registry-before-accounts") == lukes_registry);
 
   claim = console.saves.Claim(console.set, kLuke);
   CHECK(claim.status == SaveClaim::kOurs && claim.switched && !claim.offered);

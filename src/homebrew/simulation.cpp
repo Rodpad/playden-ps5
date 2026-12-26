@@ -1019,7 +1019,7 @@ std::string action_label(const std::string& key) {
         {"cloud-use-local", "Use console saves"}, {"cloud-confirm-account", "Use this account"},
         {"cloud-confirm-account-all", "Upload all"},
         {"cloud-owner-mine", "They're mine"}, {"cloud-owner-other", "Someone else's"}, {"play-without-sync", "Play anyway"},
-        {"cloud-retry", "Try again"}, {"saves-version-confirm", "Restore"},
+        {"cloud-retry", "Try again"}, {"saves-version-confirm", "Restore"}, {"cloud-delete-confirm", "Delete from Steam Cloud"},
         {"saves-delete-confirm", "Delete saves"}, {"manage-saves", "Manage saves"}, {"saves-leftover-confirm", "Remove"}, {"saves-quit-anyway", "Play without syncing"},
         {"install-confirm", "Install"}, {"install-version", "Version"}, {"install-language", "Language"}, {"install-dlc", "DLC"}, {"install-dlc-all", "All DLC"}, {"install-dlc-done", "Done"}, {"manage-dlc", "Manage DLC…"}, {"change-language", "Language…"}, {"manage-dlc-apply", "Apply changes"}, {"workshop-items", "Workshop items…"}, {"workshop-apply", "Apply changes"}, {"workshop-retry", "Try again"}, {"heading-manage-dlc-installed", "Installed"}, {"heading-manage-dlc-other", "Not installed"}, {"heading-dlc-included", "Included"}, {"heading-dlc-optional", "Optional"}, {"update-confirm", "Download and install"}, {"storage-picker", "Change storage…"},
         {"value-edit", "Edit…"}, {"value-reset", "Reset to recipe"}, {"override-add", "Add an override…"},
@@ -10477,7 +10477,7 @@ void Simulation::rebuild_view() {
             }
             else if (action_key == "quit-to-home") item.dangerous = true;  // the dialog's primary action
             else if (action_key.rfind("publisher-sign-out:", 0) == 0) item.dangerous = true;
-            else if (action_key == "saves-delete-confirm" || action_key == "saves-leftover-confirm") item.dangerous = true;
+            else if (action_key == "saves-delete-confirm" || action_key == "saves-leftover-confirm" || action_key == "cloud-delete-confirm") item.dangerous = true;
             else if (action_key == "refresh-library") item.enabled = !state_.library_loading && !state_.library_syncing;
             else if (modal.id == "import-games" && action_key == "import-look") {
                 item.title = state_.import_scanning ? "Looking for games…" : "Look for games";
@@ -13626,6 +13626,27 @@ std::string SaveVersionText(const LiveSaveVersion& version, std::int64_t now) {
     return text;
 }
 
+// A choice that deletes saves in Steam Cloud is never one press: it asks again, in its own words, with Cancel in front.
+// True when it asked; the request is sent by its confirmation.
+bool Simulation::confirm_cloud_delete(const CloudRequest& request) {
+    if (request.kind != CloudRequestKind::UseLocal && request.kind != CloudRequestKind::UseCloud) return false;
+    const auto cloud = state_.cloud.find(request.game_id);
+    if (cloud == state_.cloud.end() || !cloud->second.choices) return false;
+    const auto& outcome = request.kind == CloudRequestKind::UseLocal ? cloud->second.use_local : cloud->second.use_cloud;
+    if (outcome.remote_deletes == 0) return false;
+    cloud_delete_ = request;
+    const auto* game = find_game(state_, request.game_id);
+    const auto count = std::to_string(outcome.remote_deletes) + (outcome.remote_deletes == 1 ? " save" : " saves");
+    ModalEntry confirm{"confirmation", "Delete " + count + " from Steam Cloud?", state_.navigation.focus_key,
+                       {"cancel", "cloud-delete-confirm"}, 0, true};
+    confirm.body = "This removes " + count + " of " + (game ? game->title : std::string("this game")) + " from Steam Cloud for " +
+                   (state_.account().display_name.empty() ? std::string("this account") : state_.account().display_name) +
+                   ", on every device. Playden keeps a copy on this console first (Saves, Restore an older save). "
+                   "If these saves went missing here and you didn't delete them, cancel and use the Cloud saves.";
+    open_modal(std::move(confirm));
+    return true;
+}
+
 void Simulation::NotifyPlayNeedsSaves(GameId id, PlaySavesPrompt prompt, const std::string& message) {
     if (!live()) return;
     // Asked where the player pressed Play. Anywhere else (they moved on while the check ran) the game's page and Saves
@@ -14429,7 +14450,12 @@ void Simulation::activate() {
         const auto kind = action_name == "saves-use-cloud" ? CloudRequestKind::UseCloud
                           : action_name == "saves-use-local" ? CloudRequestKind::UseLocal
                           : action_name == "saves-confirm-account" ? CloudRequestKind::ConfirmAccount : CloudRequestKind::Sync;
-        if (state_.navigation.save_id.valid()) pending_cloud_requests_.push_back({kind, state_.navigation.save_id});
+        if (state_.navigation.save_id.valid() && !confirm_cloud_delete({kind, state_.navigation.save_id}))
+            pending_cloud_requests_.push_back({kind, state_.navigation.save_id});
+    } else if (live() && action_name == "cloud-delete-confirm") {
+        close_modal();
+        if (cloud_delete_) pending_cloud_requests_.push_back(*cloud_delete_);
+        cloud_delete_.reset();
     } else if (live() && (action_name == "saves-delete" || action_name == "saves-leftover")) {
         const auto id = state_.navigation.save_id;
         const auto cloud = state_.cloud.find(id);
@@ -14522,8 +14548,8 @@ void Simulation::activate() {
                                                          : CloudRequestKind::ConfirmAccount;
         // Asked by Play: the game starts once the saves are in step.
         const bool then_play = !state_.navigation.modals.empty() && state_.navigation.modals.back().launch_game == id;
-        if (id.valid()) pending_cloud_requests_.push_back({kind, id, then_play});
         close_modal();
+        if (id.valid() && !confirm_cloud_delete({kind, id, then_play})) pending_cloud_requests_.push_back({kind, id, then_play});
     } else if (live() && action_name == "play-without-sync") {
         // Steam's "Play anyway": this console's saves, nothing changed in the Cloud. The choice stays open in Saves.
         const auto id = state_.navigation.modals.empty() ? GameId{} : state_.navigation.modals.back().launch_game;

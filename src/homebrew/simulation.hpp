@@ -2376,6 +2376,8 @@ private:
     std::vector<LiveCompletedPreparation> prepared_dismissed_;
     std::optional<GameId> prepare_next_asked_;
     std::vector<GameId> pending_runtime_play_requests_;
+    std::optional<CloudRequest> cloud_delete_;  // a choice that deletes saves in Steam Cloud, waiting for its own confirmation
+    bool confirm_cloud_delete(const CloudRequest& request);
     std::pair<std::string, bool> restore_version_;  // the older save chosen in the restore list: its id, and Cloud's or not
     std::map<GameId, std::string> pending_runtime_setup_programs_;
     std::map<GameId, playden::runtime::OnlineLaunch> pending_runtime_online_launches_;
