@@ -129,11 +129,8 @@ bool CopyFile(const std::string& from, const std::string& to, const struct stat&
 bool CopyTree(const std::string& from, const std::string& to, int depth = 0) {
   struct stat info {};
   if (depth > kMaxDepth || !Exists(from, &info)) return false;
-  if (S_ISLNK(info.st_mode)) {
-    std::vector<char> target(4096);
-    const auto size = ::readlink(from.c_str(), target.data(), target.size() - 1);
-    return size > 0 && ::symlink(std::string(target.data(), static_cast<std::size_t>(size)).c_str(), to.c_str()) == 0;
-  }
+  // A link is never followed, and none is made on another drive: the move stops, with everything where it was.
+  if (S_ISLNK(info.st_mode)) return false;
   if (S_ISREG(info.st_mode)) return CopyFile(from, to, info);
   if (!S_ISDIR(info.st_mode)) return true;  // a socket or pipe is no save
   if (::mkdir(to.c_str(), 0700) != 0 && errno != EEXIST) return false;

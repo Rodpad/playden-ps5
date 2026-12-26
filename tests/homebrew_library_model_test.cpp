@@ -3862,6 +3862,95 @@ void live_saves_tab() {
     check(model.state().navigation.route == Route::SaveDetails && model.state().navigation.save_id == SteamId(43) &&
               model.state().navigation.modals.empty(),
           "More > Manage saves opens the game's saves");
+
+    // Enable Cloud Saves: one switch per game, on unless the player turned it off.
+    model.UpdateCloud({{SteamId(43), CloudStatus::Synced, "In step"}});
+    (void)model.TakeCloudRequests();
+    const auto* toggle = saves_row(model, "saves-cloud-toggle");
+    check(toggle && toggle->title == "Enable Cloud Saves" && toggle->value == "On", "Enable Cloud Saves is on by default");
+    activate(model, "saves-cloud-toggle");
+    requests = model.TakeCloudRequests();
+    check(requests.size() == 1 && requests[0].kind == CloudRequestKind::DisableCloud && requests[0].game_id == SteamId(43),
+          "the switch asks to turn Cloud saves off for the game");
+    model.UpdateCloudOff({SteamId(43)});
+    check(saves_row(model, "saves-cloud-toggle")->value == "Off" && saves_row(model, "saves-sync")->title == "Check now",
+          "a game with Cloud saves off says so and only offers a check");
+    activate(model, "saves-cloud-toggle");
+    requests = model.TakeCloudRequests();
+    check(requests.size() == 1 && requests[0].kind == CloudRequestKind::EnableCloud, "and back on");
+    model.UpdateCloudOff({});
+
+    // Restore an older save: pick a copy, confirm, and the service gets which.
+    {
+        LiveCloudGame kept{SteamId(43), CloudStatus::Synced, "In step"};
+        kept.versions = {{"local-2", false, true, 1'700'000'000, 3, 4'096, 1'700'000'000, {}},
+                         {"cloud-1", true, true, 1'600'000'000, 2, 2'048, 1'600'000'000, "Desktop"}};
+        model.UpdateCloud({kept});
+        const auto* restore = saves_row(model, "saves-restore");
+        check(restore && restore->value == "2 copies kept", "kept copies offer a restore");
+        activate(model, "saves-restore");
+        check(!model.state().navigation.modals.empty() && model.state().navigation.modals.back().id == "saves-versions" &&
+                  has_row(model, "saves-version-0") && has_row(model, "saves-version-1"),
+              "Restore lists the kept copies");
+        activate(model, "saves-version-1");
+        check(model.state().navigation.modals.back().id == "confirmation" &&
+                  model.state().navigation.modals.back().body.find("kept as a new copy first") != std::string::npos,
+              "restoring asks first and says the current saves are kept");
+        check(model.TakeCloudRequests().empty(), "nothing is restored before the confirmation");
+        activate(model, "saves-version-confirm");
+        requests = model.TakeCloudRequests();
+        check(requests.size() == 1 && requests[0].kind == CloudRequestKind::RestoreVersion && requests[0].game_id == SteamId(43) &&
+                  requests[0].version == "cloud-1" && requests[0].cloud_version && model.state().navigation.modals.empty(),
+              "the confirmed copy goes to the service");
+    }
+
+    // Saves with no known owner: the player says whose they are.
+    {
+        LiveCloudGame unknown{SteamId(43), CloudStatus::NeedsAccount, "Playden doesn't know whose saves these are."};
+        unknown.owner_unknown = true;
+        model.UpdateCloud({unknown});
+        check(saves_row(model, "saves-owner-mine") && saves_row(model, "saves-owner-other") && !saves_row(model, "saves-sync"),
+              "saves without an owner ask whose they are and offer no sync");
+        activate(model, "saves-owner-other");
+        requests = model.TakeCloudRequests();
+        check(requests.size() == 1 && requests[0].kind == CloudRequestKind::OwnerNotMine, "the answer goes to the service");
+    }
+
+    // Play found a conflict: the choice is asked there, like Steam, and the game starts after it.
+    check(model.action("details:43"), "the game's page opens");
+    model.UpdateCloud({{SteamId(43), CloudStatus::Conflict, "Saves here and in Steam Cloud both changed.", 2, 3, 2'048, 4'096,
+                        9 * 86'400, 10 * 86'400}});
+    model.NotifyPlayNeedsSaves(SteamId(43), playden::homebrew::PlaySavesPrompt::Conflict, {});
+    check(!model.state().navigation.modals.empty() && has_row(model, "cloud-use-cloud") && has_row(model, "cloud-use-local") &&
+              has_row(model, "play-without-sync"),
+          "Play asks which saves to keep and offers Play anyway");
+    activate(model, "cloud-use-cloud");
+    requests = model.TakeCloudRequests();
+    check(requests.size() == 1 && requests[0].kind == CloudRequestKind::UseCloud && requests[0].then_play,
+          "the choice made at Play starts the game afterwards");
+    check(model.TakeRuntimePlayRequests().empty(), "and not before the saves are in step");
+
+    // Steam Cloud out of reach: play anyway, or try again.
+    model.NotifyPlayNeedsSaves(SteamId(43), playden::homebrew::PlaySavesPrompt::Unreachable, "Steam is not reachable.");
+    check(has_row(model, "play-without-sync") && has_row(model, "cloud-retry") &&
+              model.state().navigation.modals.back().body.find("uploads them later") != std::string::npos,
+          "an unreachable Cloud says so and lets the game be played");
+    activate(model, "play-without-sync");
+    const auto plays = model.TakeRuntimePlayRequests();
+    check(plays.size() == 1 && plays[0] == SteamId(43) && model.TakeCloudRequests().empty() && model.state().navigation.modals.empty(),
+          "Play anyway starts the game and changes nothing in the Cloud");
+
+    // Whose saves: asked at Play too, without a way to start before the answer.
+    model.NotifyPlayNeedsSaves(SteamId(43), playden::homebrew::PlaySavesPrompt::Owner, {});
+    check(has_row(model, "cloud-owner-mine") && has_row(model, "cloud-owner-other") && !has_row(model, "play-without-sync"),
+          "unknown saves must be answered before the game starts");
+    activate(model, "cloud-owner-mine");
+    requests = model.TakeCloudRequests();
+    check(requests.size() == 1 && requests[0].kind == CloudRequestKind::OwnerMine && requests[0].then_play, "the answer is sent");
+
+    // The player moved on while the check ran: nothing pops up over another page.
+    model.NotifyPlayNeedsSaves(SteamId(42), playden::homebrew::PlaySavesPrompt::Conflict, {});
+    check(model.state().navigation.modals.empty(), "a prompt for another game's Play does not interrupt");
 }
 
 // A move's job in Queue says "move": Pause, Resume and Cancel name it, and Cancel says the copy goes and the

@@ -40,9 +40,15 @@ private Windows environment and its own tile on the PS5 Home screen.
   games lists installed games by size or last played. Select several games and uninstall them together; saves are kept unless you choose otherwise.
 - **Each game is its own PS5 app.** It gets a tile on the Home screen, so you can start it without Playden.
 - **A private Windows environment per game** ("bottle"), so games do not share settings or files.
-- **Steam Cloud saves.** Playden checks your Cloud saves before a game starts and syncs them after it ends. If the
-  console and the Cloud disagree, you choose which one to keep. You can turn the automatic sync off in Settings and
-  sync by hand from the Saves tab.
+- **Steam Cloud saves.** Playden syncs your Cloud saves after a game is installed, before it starts and after it
+  ends. If the console and the Cloud disagree, Play asks which one to keep and shows the account, the device, the date
+  and the size of both; "Play anyway" starts with the saves on the console and changes nothing in the Cloud. When
+  Steam can't be reached you can still play, and the saves go up later, after a check that the Cloud has nothing
+  newer. Playden keeps the last five copies of each side from before it replaced them, and Saves can restore one.
+  Each game has an **Enable Cloud Saves** switch in Saves, and Settings turns the automatic sync off for all games.
+- **Saves per Steam account.** On a console shared by several Steam accounts, each account sees and syncs only its
+  own saves. Another account's are put away, untouched, and come back when that account signs in again. Saves from
+  before Playden kept track are never uploaded until you say whose they are. This covers Steam games only.
 - **Per-game settings.** Graphics, frame rate, resolution, controller mapping, and how the game starts: pick any
   program from the game folder, edit its arguments and library overrides, or try a game Playden flagged anyway. A
   game's settings can be exported as a community recipe for
@@ -122,7 +128,8 @@ you sign in:
   from that game. Games with any other anti-cheat do not work. Read [Online play](#online-play-experimental) first,
   and consider a separate Steam account.
 - **It writes to your Steam Cloud saves.** Playden uploads saves after you play. A bug can overwrite good saves with
-  older or broken ones. Back up saves you care about. When Playden shows a conflict, read it before you choose.
+  older or broken ones. Playden keeps copies from before each change (Saves › Restore an older save), but back up
+  saves you care about. When Playden shows a conflict, read it before you choose.
 - **It needs a jailbroken console with root-level helpers.** A running game can get elevated rights on the console.
   Run only games you trust.
 - **Things will break.** Expect games that fail to start, crashes, and the occasional console restart. Keep your

@@ -13,6 +13,7 @@
 #include <vector>
 #include <mutex>
 #include <thread>
+#include "runtime/account_saves.h"
 #include "steam_id.h"
 
 using namespace playden;
@@ -32,9 +33,10 @@ namespace {
 class Sessions final : public SessionRepository {
  public:
   bool present = true;
+  std::atomic<std::uint64_t> steam_id{123};
   Result<std::optional<StoredSession>> Load() const override {
     if (!present) return Result<std::optional<StoredSession>>::Success(std::nullopt);
-    return Result<std::optional<StoredSession>>::Success(StoredSession{123, "synthetic", "refresh", "access", {}});
+    return Result<std::optional<StoredSession>>::Success(StoredSession{steam_id.load(), "synthetic", "refresh", "access", {}});
   }
   Result<void> Save(const StoredSession&) const override { return Result<void>::Success(); }
   Result<void> Clear() const override { return Result<void>::Success(); }
@@ -453,7 +455,105 @@ void ChoiceRunsOnlyAsShown() {
   std::filesystem::remove_all(base);
 }
 
+// Two Steam accounts on one console: the service never checks or uploads saves it can't tie to the signed-in account.
+void AccountsKeepTheirOwnSaves() {
+  const auto base = std::filesystem::temp_directory_path() / ("playden-cloud-accounts-" + std::to_string(getpid()));
+  std::filesystem::remove_all(base);
+  const auto prefix = base / "bottle";
+  const auto save = prefix / "drive_c/users/prospero/Documents/save.dat";
+  std::filesystem::create_directories(save.parent_path());
+  std::filesystem::create_directories(base / "game");
+  std::ofstream(save) << "somebody's";
+  const CloudLocation game{SteamId(9), (base / "game").string(), (base / "state").string(), prefix.string()};
+  const auto key = [](std::uint64_t id) { return "steam-" + std::to_string(id); };
+  const auto settled = [](CloudState state) {
+    return [state](const CloudSnapshot& s) { auto* r = Of(s, SteamId(9)); return r && r->state == state; };
+  };
+  Sessions sessions;
+  Runner runner;
+  runner.states = {{SteamId(9), CloudState::kUpToDate}};
+  runtime::AccountSaves saves;
+  CloudService service(runner, sessions);
+  service.SetAccountSaves(&saves, key);
+
+  // Saves nobody is known to own: nothing is compared with Steam Cloud, and the player is asked.
+  service.Sync(game);
+  AwaitAt(__LINE__, service, settled(CloudState::kNeedsAccount));
+  CHECK(Of(service.Snapshot(), SteamId(9))->owner_unknown);
+  CHECK(runner.checks == 0 && runner.applies == 0);
+  CHECK(std::filesystem::exists(save));
+
+  // "Not mine": they are put away, untouched, and this account starts clean.
+  CHECK(service.AnswerOwner(game, false) != 0);
+  AwaitAt(__LINE__, service, settled(CloudState::kUpToDate));
+  CHECK(runner.checks == 1);
+  CHECK(!std::filesystem::exists(save));
+  bool kept = false;
+  for (const auto& entry : std::filesystem::recursive_directory_iterator(base / "state"))
+    if (entry.path().filename() == "save.dat") kept = true;
+  CHECK(kept);
+  CHECK(saves.Owner({game.state_root, game.prefix_root, game.game_root}) == "steam-123");
+
+  // This account plays; then the other one signs in and sees none of it.
+  std::filesystem::create_directories(save.parent_path());
+  std::ofstream(save) << "first account";
+  sessions.steam_id = 456;
+  service.AccountChanged(base.string(), 456);
+  service.Sync(game);
+  AwaitAt(__LINE__, service, [&](const CloudSnapshot& s) {
+    auto* r = Of(s, SteamId(9));
+    std::lock_guard<std::mutex> lock(runner.mutex);
+    return r && r->state == CloudState::kUpToDate && runner.checks == 2;
+  });
+  CHECK(!std::filesystem::exists(save));
+  CHECK(saves.Owner({game.state_root, game.prefix_root, game.game_root}) == "steam-456");
+  std::filesystem::create_directories(save.parent_path());
+  std::ofstream(save) << "second account";
+
+  // Back to the first: its own save is in place again.
+  sessions.steam_id = 123;
+  service.AccountChanged(base.string(), 123);
+  service.Sync(game);
+  AwaitAt(__LINE__, service, [&](const CloudSnapshot& s) {
+    auto* r = Of(s, SteamId(9));
+    std::lock_guard<std::mutex> lock(runner.mutex);
+    return r && r->state == CloudState::kUpToDate && runner.checks == 3;
+  });
+  std::ifstream in(save);
+  const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+  CHECK(text == "first account");
+  service.Shutdown();
+  std::filesystem::remove_all(base);
+}
+
+// "These are mine" keeps the saves where they are and lets them sync.
+void UnownedSavesCanBeClaimed() {
+  const auto base = std::filesystem::temp_directory_path() / ("playden-cloud-claim-" + std::to_string(getpid()));
+  std::filesystem::remove_all(base);
+  const auto prefix = base / "bottle";
+  const auto save = prefix / "drive_c/users/prospero/Documents/save.dat";
+  std::filesystem::create_directories(save.parent_path());
+  std::filesystem::create_directories(base / "game");
+  std::ofstream(save) << "mine";
+  const CloudLocation game{SteamId(9), (base / "game").string(), (base / "state").string(), prefix.string()};
+  Sessions sessions;
+  Runner runner;
+  runner.states = {{SteamId(9), CloudState::kUpToDate}};
+  runtime::AccountSaves saves;
+  CloudService service(runner, sessions);
+  service.SetAccountSaves(&saves, [](std::uint64_t id) { return "steam-" + std::to_string(id); });
+  service.Sync(game);
+  AwaitAt(__LINE__, service, [](const CloudSnapshot& s) { auto* r = Of(s, SteamId(9)); return r && r->state == CloudState::kNeedsAccount; });
+  CHECK(service.AnswerOwner(game, true) != 0);
+  AwaitAt(__LINE__, service, [](const CloudSnapshot& s) { auto* r = Of(s, SteamId(9)); return r && r->state == CloudState::kUpToDate; });
+  CHECK(std::filesystem::exists(save) && runner.checks == 1);
+  service.Shutdown();
+  std::filesystem::remove_all(base);
+}
+
 int main() {
+  AccountsKeepTheirOwnSaves();
+  UnownedSavesCanBeClaimed();
   Jobs();
   CanceledCheckIsNotSaved();
   ChoicesSurviveRestart();
