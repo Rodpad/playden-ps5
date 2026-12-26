@@ -200,6 +200,7 @@ struct FakeCloud {
   std::function<void(std::size_t)> on_upload;  // before a block of an upload is read, with how much was
   std::function<void()> after_upload;  // once all of an upload is read
   std::string short_download;  // this file arrives cut, as a complete response
+  std::string machine;  // the device Steam lists for every file
   std::string slow_download;  // this file's download pauses for longer than the keep-alive interval
   std::map<std::string, std::uint64_t> listed_sizes;  // a size the list gives instead of the file's own
   std::string download_blocked_address;  // nonempty: every download's host resolves to this unusable address
@@ -227,7 +228,12 @@ struct FakeCloud {
       item.AddBytes(2, Sha1(file.data));
       item.AddVarint(3, file.time);
       item.AddVarint(4, listed_sizes.contains(name) ? listed_sizes.at(name) : file.data.size());
+      if (!machine.empty()) item.AddVarint(8, 1);
       body.AddMessage(2, item);
+    }
+    if (!machine.empty()) {
+      body.AddString(5, "OLD-PC");
+      body.AddString(5, machine);
     }
     return body.bytes();
   }
@@ -1000,6 +1006,135 @@ void LargeCloudSavesSync() {
   }
 }
 
+// Half a sync never reaches the saves: every download is here and checked before the first one replaces a save, and what
+// is replaced is kept as the whole set it was part of.
+void DownloadsReplaceSavesTogether() {
+  SaveFixture test("together");
+  const std::string folder = SaveFixture::kFolder;
+  FakeCloud cloud;
+  for (const char* name : {"a.sav", "b.sav", "c.sav"}) cloud.files[folder + name] = {Bytes(std::string("old ") + name), 1'000, false};
+  CloudSync sync(cloud.Hooks());
+  const auto check = [&] { return sync.Check(test.session, test.location, test.cancel); };
+  const auto apply = [&](const CloudPlan& plan, Resolution resolution = Resolution::kAutomatic) {
+    return sync.Apply(test.session, test.location, plan, resolution, true, test.cancel);
+  };
+  CHECK(apply(check()).ok);
+  cloud.files[folder + "a.sav"] = {Bytes("new a"), 2'000, false};
+  cloud.files[folder + "b.sav"] = {Bytes("new and longer b"), 2'100, false};
+  ++cloud.change;
+  cloud.short_download = folder + "b.sav";
+  CHECK(!apply(check()).ok);
+  CHECK(ReadText(test.docs / "a.sav") == "old a.sav" && ReadText(test.docs / "b.sav") == "old b.sav");
+  CHECK(test.NoPartials() && !std::filesystem::exists(test.base / "state/backup"));
+  cloud.short_download.clear();
+  CHECK(apply(check()).ok);
+  CHECK(ReadText(test.docs / "a.sav") == "new a" && ReadText(test.docs / "b.sav") == "new and longer b");
+  CHECK(ReadText(test.Backup("") / "a.sav") == "old a.sav" && ReadText(test.Backup("") / "c.sav") == "old c.sav");
+  const auto versions = CloudSync::Versions(test.location.state_root);
+  CHECK(versions.size() == 1 && !versions[0].cloud && versions[0].whole && versions[0].files == 3 && versions[0].kept == 1'800'000'000);
+}
+
+// An empty save file, as a crash or a full drive leaves, never replaces one with data by itself, on either side.
+void EmptySavesAreAsked() {
+  SaveFixture test("empty");
+  const std::string name = std::string(SaveFixture::kFolder) + "slot.sav";
+  FakeCloud cloud;
+  CloudSync sync(cloud.Hooks());
+  const auto check = [&] { return sync.Check(test.session, test.location, test.cancel); };
+  const auto apply = [&](const CloudPlan& plan, Resolution resolution = Resolution::kAutomatic) {
+    return sync.Apply(test.session, test.location, plan, resolution, true, test.cancel);
+  };
+  WriteText(test.docs / "slot.sav", "forty hours");
+  CHECK(apply(check()).ok && cloud.files.at(name).data == Bytes("forty hours"));
+  WriteText(test.docs / "slot.sav", "");
+  auto plan = check();
+  CHECK(plan.status == PlanStatus::kConflict && plan.emptied == 1 && plan.message.find("A save here is empty") == 0);
+  CHECK(plan.decisions.front().reason == ConflictReason::kEmptyHere);
+  CHECK(!apply(plan).ok && cloud.files.at(name).data == Bytes("forty hours"));
+  CHECK(apply(plan, Resolution::kUseCloud).ok && ReadText(test.docs / "slot.sav") == "forty hours");
+  cloud.files[name].data.clear();
+  ++cloud.change;
+  plan = check();
+  CHECK(plan.status == PlanStatus::kConflict && plan.emptied == 1 && plan.message.find("A save in Steam Cloud is empty") == 0);
+  CHECK(apply(plan, Resolution::kUseLocal).ok && cloud.files.at(name).data == Bytes("forty hours"));
+}
+
+// Older copies: whole on both sides, a few of each, and one put back wins the next sync unless Cloud moved on.
+void OlderSavesComeBack() {
+  SaveFixture test("versions");
+  const std::string folder = SaveFixture::kFolder;
+  FakeCloud cloud;
+  cloud.machine = "LIVING-ROOM-PC";
+  std::int64_t now = 1'800'000'000;
+  auto hooks = cloud.Hooks();
+  hooks.now = [&now] { return ++now; };
+  CloudSync sync(hooks);
+  const auto check = [&] { return sync.Check(test.session, test.location, test.cancel); };
+  const auto apply = [&](const CloudPlan& plan, Resolution resolution = Resolution::kAutomatic) {
+    return sync.Apply(test.session, test.location, plan, resolution, true, test.cancel);
+  };
+  const auto versions = [&] { return CloudSync::Versions(test.location.state_root); };
+  std::string message;
+  CHECK(!sync.RestoreVersion(test.location, "1", true, &message) && !message.empty());
+  WriteText(test.docs / "slot.sav", "session 0");
+  WriteText(test.docs / "settings.sav", "same all along");
+  CHECK(apply(check()).ok && versions().empty());  // the first upload replaced nothing
+  for (int session = 1; session <= 7; ++session) {
+    WriteText(test.docs / "slot.sav", "session " + std::to_string(session));
+    const auto plan = check();
+    CHECK(plan.status == PlanStatus::kReady && plan.remote_device == "LIVING-ROOM-PC");
+    CHECK(apply(plan).ok);
+  }
+  auto kept = versions();
+  CHECK(kept.size() == kKeptVersions && kept.front().cloud && kept.front().whole && kept.front().files == 2);
+  CHECK(kept.front().device == "LIVING-ROOM-PC" && kept.front().kept > kept.back().kept);
+
+  // A file made after the older save goes, and nothing asks: Cloud is as the last sync left it.
+  WriteText(test.docs / "extra.sav", "made later");
+  CHECK(apply(check()).ok && cloud.files.size() == 3);
+  kept = versions();
+  const auto oldest = kept.back();
+  CHECK(sync.RestoreVersion(test.location, oldest.id, oldest.cloud, &message));
+  const auto old_text = ReadText(test.docs / "slot.sav");
+  CHECK(old_text.rfind("session ", 0) == 0 && old_text != "session 7");
+  CHECK(ReadText(test.docs / "settings.sav") == "same all along" && !std::filesystem::exists(test.docs / "extra.sav"));
+  CHECK(!versions().front().cloud && versions().front().whole && versions().front().files == 3);
+  auto plan = check();
+  CHECK(plan.status == PlanStatus::kReady && plan.uploads == 1 && plan.remote_deletes == 1 && plan.conflicts == 0);
+  CHECK(apply(plan).ok && cloud.files.at(folder + "slot.sav").data == Bytes(old_text) && cloud.files.size() == 2);
+  CHECK(check().status == PlanStatus::kUpToDate);
+
+  // What was here before the restore is a version too, and Cloud changing meanwhile makes it one choice.
+  const auto before = std::find_if(kept.begin(), kept.end(), [](const SaveVersion& version) { return version.cloud; });
+  CHECK(before != kept.end());
+  const auto newest_local = versions();
+  const auto local = std::find_if(newest_local.begin(), newest_local.end(), [](const SaveVersion& version) { return !version.cloud; });
+  CHECK(local != newest_local.end() && sync.RestoreVersion(test.location, local->id, false, &message));
+  CHECK(ReadText(test.docs / "slot.sav") == "session 7" && ReadText(test.docs / "extra.sav") == "made later");
+  cloud.files[folder + "settings.sav"] = {Bytes("from the PC"), 5'000, false};
+  ++cloud.change;
+  plan = check();
+  CHECK(plan.status == PlanStatus::kConflict && plan.downloads == 0 && plan.uploads == 0 && plan.conflicts == 3);
+  CHECK(apply(plan, Resolution::kUseLocal).ok && cloud.files.at(folder + "settings.sav").data == Bytes("same all along"));
+  CHECK(check().status == PlanStatus::kUpToDate && test.NoPartials());
+}
+
+// Saves known to be this account's go up without confirming the account (runtime/account_saves.h).
+void OwnedSavesNeedNoConfirmation() {
+  SaveFixture test("owned");
+  FakeCloud cloud;
+  CloudSync sync(cloud.Hooks());
+  WriteText(test.docs / "slot.sav", "mine");
+  CHECK(sync.Check(test.session, test.location, test.cancel).status == PlanStatus::kNeedsAccount);
+  test.location.owned = true;
+  const auto plan = sync.Check(test.session, test.location, test.cancel);
+  CHECK(plan.status == PlanStatus::kReady && plan.uploads == 1);
+  CHECK(sync.Apply(test.session, test.location, plan, Resolution::kAutomatic, false, test.cancel).ok);
+  const auto files = CloudSync::IndexedFiles(test.location);
+  CHECK(files && files->size() == 1 && files->front().root == SaveRoot::kPrefix);
+  CHECK(!CloudSync::IndexedFiles(test.location, (test.base / "elsewhere").string()));
+}
+
 // #1541: a save Playden can't sync is left alone on both sides, and the others still sync. Taken for missing, the
 // Cloud's copy would replace the one here.
 void SavesLeftOutStayAsTheyAre() {
@@ -1727,6 +1862,10 @@ int main() {
   SyncEndToEnd();
   DamagedCloudCopyDoesNotBlockUploads();
   LargeCloudSavesSync();
+  DownloadsReplaceSavesTogether();
+  EmptySavesAreAsked();
+  OlderSavesComeBack();
+  OwnedSavesNeedNoConfirmation();
   SavesLeftOutStayAsTheyAre();
   ChangedSavesAreNotReplaced();
   AmbiguousNamesStillSeeTheLocalSave();

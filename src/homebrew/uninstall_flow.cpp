@@ -132,8 +132,9 @@ UninstallAction UninstallFlow::Advance(GameId id, const UninstallFacts& facts) {
       return {UninstallAction::Kind::kRemoveDownload, false, {}};
     }
     if (!facts.download_gone) return {};
+    const bool delete_saves = entry.delete_saves;
     entries_.erase(found);
-    return {UninstallAction::Kind::kFinished, false, {}};
+    return {UninstallAction::Kind::kFinished, delete_saves, {}};
   }
   return {};
 }

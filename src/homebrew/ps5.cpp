@@ -571,6 +571,11 @@ int main() {
         });
         playden::LocalSessionRepository cloud_sessions(user_root, {}, &session_vault);
         playden::steam::CloudService cloud(cloud_runner, cloud_sessions);
+        // Each Steam account's saves are kept apart (issue 290): the Cloud service and the runtime share the one that swaps them.
+        playden::runtime::AccountSaves account_saves(playden::steam::SteamCloudRunner::LooseFiles, [](const std::string& line) {
+            playden::app::AppendLogLine(log_root, "cloud.log", line);
+        });
+        cloud.SetAccountSaves(&account_saves, playden::steam::cloud::AccountKey);
         simulation.SetLogDirectory(log_root);
         // Playden's own update: it looks for a newer release on GitHub at startup, stages it on
         // request, and swaps the app (and kit) when Playden quits for it. Start() runs before the
@@ -720,6 +725,8 @@ int main() {
             config.layout_paths = rt::LayoutPaths{paths.title_root, "/data/playden/user", "/data/playden/logs",
                                                    "/data/playden-games", "/data/playden/runtime-state", "/data"};
             config.cloud_saves_root = "/data/playden-games/.playden-saves";
+            config.account_saves = &account_saves;
+            config.account_key = playden::steam::cloud::AccountKey;
             config.play_history_root = user_root;  // play-history.v1 beside the library files (#446)
             config.as_root = [](const std::function<bool()>& work) { return playden::ps5::WithRoot(work); };
             config.writable_folders = {"/data/homebrew", "/data/playden", "/data/playden-games", "/data/playden/user",

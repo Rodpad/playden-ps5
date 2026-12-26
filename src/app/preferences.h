@@ -27,8 +27,8 @@ struct Preferences {
   // a version 1 file, written before the setting existed, keeps it off.
   bool title_store_suffix = true;
   // Cloud saves move on their own: before Play, after a session, at startup and before an
-  // uninstall. Off (the default, so a fresh install never changes Cloud saves unasked) leaves only
-  // the Sync actions the player chooses.
+  // uninstall. Off leaves only the Sync actions the player chooses. PreferencesStore turns it on once on each console
+  // (a new install, and the first start after an older Playden); what the player sets afterwards stays.
   bool cloud_saves_auto = false;
   // The sign-in screen opens on the account name and password form: the last sign-in used it.
   bool steam_sign_in_password = false;
@@ -102,6 +102,7 @@ class PreferencesStore {
   Result<void> Save(const Preferences& preferences) const;
 
  private:
+  PreferencesLoadResult LoadFile() const;
   Storage& storage_;
 };
 

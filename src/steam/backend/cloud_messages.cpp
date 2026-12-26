@@ -36,6 +36,18 @@ std::string Lower(std::string text) {
   return text;
 }
 
+// A device name for the screen and Playden's one-line status files: no control characters, and not endless.
+std::string MachineName(std::string name) {
+  for (auto& value : name)
+    if (static_cast<unsigned char>(value) < 0x20 || value == 0x7f) value = ' ';
+  if (name.size() > 64) {
+    std::size_t end = 64;
+    while (end > 0 && (static_cast<unsigned char>(name[end]) & 0xc0) == 0x80) --end;  // never half a character
+    name.resize(end);
+  }
+  return name;
+}
+
 }  // namespace
 
 std::vector<std::uint8_t> EncodeChangelistRequest(std::uint32_t app_id, std::uint64_t synced_change_number) {
@@ -59,6 +71,7 @@ std::optional<RemoteFileList> DecodeChangelistResponse(const std::vector<std::ui
   struct Raw {
     RemoteFile file;
     std::optional<std::uint64_t> prefix_index;
+    std::optional<std::uint64_t> machine_index;
     std::optional<std::uint64_t> persist_state;
     bool has_raw_size = false;
   };
@@ -67,11 +80,13 @@ std::optional<RemoteFileList> DecodeChangelistResponse(const std::vector<std::ui
   std::optional<std::uint64_t> change_number;
   bool only_delta = false;
   std::vector<std::string> prefixes;
+  std::vector<std::string> machines;
   std::vector<Raw> raws;
   while (reader.Next(&field)) {
     if (field.number == 1 && IsVarint(field)) change_number = field.value;
     else if (field.number == 3 && IsVarint(field)) only_delta = field.value != 0;
     else if (field.number == 4 && IsBytes(field)) prefixes.push_back(field.AsString());
+    else if (field.number == 5 && IsBytes(field)) machines.push_back(MachineName(field.AsString()));
     else if (field.number == 2 && IsBytes(field)) {
       if (raws.size() >= kMaxRemoteFiles) return std::nullopt;
       proto::Reader child;
@@ -86,6 +101,7 @@ std::optional<RemoteFileList> DecodeChangelistResponse(const std::vector<std::ui
           case 4: if (IsVarint(item)) { raw.file.raw_size = item.value; raw.has_raw_size = true; } break;
           case 5: if (IsVarint(item)) raw.persist_state = item.value; break;
           case 7: if (IsVarint(item)) raw.prefix_index = item.value; break;
+          case 8: if (IsVarint(item)) raw.machine_index = item.value; break;
           case 9: if (IsVarint(item)) raw.file.reupload_requested = item.value != 0; break;
           default: break;
         }
@@ -106,6 +122,8 @@ std::optional<RemoteFileList> DecodeChangelistResponse(const std::vector<std::ui
       const auto& prefix = prefixes[*raw.prefix_index];
       if (!prefix.empty()) file.name = prefix + (prefix.back() == '/' ? "" : "/") + file.name;
     }
+    // Only shown to the player: a list that names it wrongly still syncs.
+    if (raw.machine_index && *raw.machine_index < machines.size()) file.machine = machines[*raw.machine_index];
     if (file.name.empty() || file.name.size() > 4096 || file.name.find('\0') != std::string::npos ||
         !names.insert(Lower(file.name)).second || file.time_stamp >= kMaxTimeStamp)
       return std::nullopt;

@@ -3662,7 +3662,7 @@ class Render::Impl
         const std::uint64_t local_bytes = state.save_sizes.count(id) ? state.save_sizes.at(id) : 0;
         if (has_cloud)
         {
-            y = draw_save_comparison(scene_, *cloud, left, right, cloud_x, here_x, y);
+            y = draw_save_comparison(scene_, *cloud, left, right, cloud_x, here_x, y - 20.0F, state.account().display_name);
         }
         else
         {
@@ -3684,8 +3684,13 @@ class Render::Impl
             note = "The game may be running. Playden syncs its saves once it stops.";
         else if (status == CloudStatus::Conflict)
             note = SavesConflictNote(*cloud);
+        else if (status == CloudStatus::NeedsAccount && cloud->owner_unknown)
+            note = "This console has saves for this game, and Playden doesn't know which account they belong to. Yours are "
+                   "used and synced with your Steam Cloud. Someone else's are put away for them, untouched.";
         else if (status == CloudStatus::NeedsAccount)
             note = "Saves here were never synced with this Steam account. Confirm to upload them.";
+        else if (status == CloudStatus::Failed && cloud->upload_pending)
+            note = cloud->message + " The saves here are waiting to go up: Playden tries again by itself, and when it next starts.";
         else if (status == CloudStatus::Failed)
             note = cloud->message + " Playden tries again on the next check.";
         else if (status == CloudStatus::Synced || status == CloudStatus::UpToDate)
@@ -3697,6 +3702,10 @@ class Render::Impl
                              : "Steam Cloud has newer saves. They come down when you reinstall the game or press Sync now.";
         else
             note = "Not checked yet. Opening Saves or Sync now checks it.";
+        if (cloud != nullptr && cloud->owner_offered)
+            note += " Saves from before each account's were kept apart are put away on this console. If they are yours, bring them back.";
+        if (state.cloud_off.count(id) && status != CloudStatus::Unsupported)
+            note = "Enable Cloud Saves is off for this game: nothing is uploaded or downloaded, and Play doesn't check. " + note;
         if (!installed)
             note = "The game was uninstalled; its saves and settings were kept. " + note;
         ui::text(scene_, fonts_.display, ui::upper("What's going on"), 1240.0F, 420.0F, 22.0F, label, gfx::Align::left, 2.6F);
@@ -3709,9 +3718,16 @@ class Render::Impl
         // Actions in a row, all one width; what a button does is the line under it (red when it deletes).
         float x = kSafeX;
         float width = 330.0F;
+        std::size_t actions = 0;
         for (const ViewRow &row : view.rows)
             if (row.kind == RowKind::Action)
+            {
                 width = std::max(width, fonts_.display.measure(row.title, 26.0F) + 56.0F);
+                ++actions;
+            }
+        // Five or six actions (an older save to restore, the game's own switch) still fit in one row.
+        if (actions > 0)
+            width = std::min(width, (kWidth - 2.0F * kSafeX - 26.0F * static_cast<float>(actions - 1)) / static_cast<float>(actions));
         for (const ViewRow &row : view.rows)
         {
             if (row.kind != RowKind::Action)
@@ -3762,8 +3778,9 @@ class Render::Impl
     // The Steam Cloud / This console table, the same on the Saves details page and in the Cloud saves choice:
     // files, size and newest change for each side (the newer one marked in a conflict), then the last sync.
     // `y` is the headings' baseline; returns the last row's.
+    // `account`: the signed-in account, whose saves both sides are (each account's are kept apart on this console).
     float draw_save_comparison(gfx::DrawList &list, const LiveCloudGame &cloud, float left, float right, float cloud_x,
-                               float here_x, float y)
+                               float here_x, float y, const std::string &account)
     {
         const gfx::Color newer = gfx::Color::rgb(0xF2C94C);
         const gfx::Color absent = gfx::Color::rgb(0x9A938B);
@@ -3791,6 +3808,13 @@ class Render::Impl
             ui::text(list, fonts_.semibold, remote, cloud_x, y, 28.0F, remote_ink);
             ui::text(list, fonts_.semibold, local, here_x, y, 28.0F, local_ink);
         };
+        const float column = here_x - cloud_x - 24.0F;
+        if (!account.empty())
+            line("Account", fit(fonts_.semibold, account, 28.0F, column), fit(fonts_.semibold, account, 28.0F, column), kText, kText);
+        // Where each side's newest save came from: the device Steam lists, and this console.
+        line("Saved on", cloud.remote_files == 0 ? "—" : cloud.remote_device.empty() ? "Another device"
+                                                         : fit(fonts_.semibold, cloud.remote_device, 28.0F, column),
+             cloud.local_files == 0 ? "—" : "This PS5", cloud.remote_files == 0 ? absent : kText, cloud.local_files == 0 ? absent : kText);
         line("Files", std::to_string(cloud.remote_files), std::to_string(cloud.local_files), kText, kText);
         line("Size", save_bytes(cloud.remote_bytes), save_bytes(cloud.local_bytes), kText, kText);
         // The newer side is marked; the same time on both marks neither.
@@ -4622,7 +4646,7 @@ class Render::Impl
         {
             if (const auto found = state.cloud.find(modal.saves_game); found != state.cloud.end())
             {
-                draw_saves_choice_modal(modal, view, found->second);
+                draw_saves_choice_modal(modal, view, found->second, state.account().display_name);
                 return;
             }
         }
@@ -4670,12 +4694,16 @@ class Render::Impl
 
     // The Cloud saves choice: the title, the Saves details table, buttons of one width with what each does
     // underneath, and the backup line.
-    void draw_saves_choice_modal(const ModalEntry &modal, const ViewData &view, const LiveCloudGame &cloud)
+    void draw_saves_choice_modal(const ModalEntry &modal, const ViewData &view, const LiveCloudGame &cloud,
+                                 const std::string &account)
     {
-        constexpr float width = 1080.0F, pad = 56.0F;
-        // The line under the buttons: the backup note, with the first upload's warning before it (two lines).
-        const bool two_lines = fonts_.regular.measure(modal.body, 22.0F) > width - 2.0F * pad;
-        const float height = two_lines ? 690.0F : 656.0F;
+        // Four buttons (the choice Play asks for adds "Play anyway") need the wider panel for their labels.
+        const float width = view.rows.size() > 3 ? 1320.0F : 1080.0F;
+        constexpr float pad = 56.0F;
+        // The lines under the buttons: the backup note, with what is going on before it when Play asked.
+        const float body_width = width - 2.0F * pad;
+        const int body_lines = std::clamp(static_cast<int>(fonts_.regular.font->wrap(modal.body, 22.0F, body_width).size()), 1, 4);
+        const float height = 746.0F + 32.0F * static_cast<float>(body_lines);
         const gfx::Rect panel{(kWidth - width) * 0.5F, (kHeight - height) * 0.5F - 20.0F, width, height};
         overlay_.shadow(panel, 16.0F, 40.0F, gfx::Color::rgb(0x000000, 0.65F));
         overlay_.rounded_rect(panel, 16.0F, kPanel);
@@ -4684,20 +4712,22 @@ class Render::Impl
         ui::text(overlay_, face, face.font->fit(modal.title, 48.0F, panel.w - 2.0F * pad), panel.x + pad, panel.y + 80.0F, 48.0F,
                  kText);
         const float left = panel.x + pad, right = panel.x + panel.w - pad;
-        draw_save_comparison(overlay_, cloud, left, right, left + 290.0F, left + 620.0F, panel.y + 160.0F);
+        const float table_bottom =
+            draw_save_comparison(overlay_, cloud, left, right, left + 290.0F, left + 620.0F, panel.y + 160.0F, account);
+        const float buttons_y = table_bottom + 40.0F;
         const std::size_t count = std::max<std::size_t>(1, view.rows.size());
         const float button_width = (panel.w - 2.0F * pad - 24.0F * static_cast<float>(count - 1)) / static_cast<float>(count);
         for (std::size_t index = 0; index < view.rows.size(); ++index)
         {
             const ViewRow &row = view.rows[index];
-            const gfx::Rect button{left + static_cast<float>(index) * (button_width + 24.0F), panel.y + 432.0F, button_width, 68.0F};
+            const gfx::Rect button{left + static_cast<float>(index) * (button_width + 24.0F), buttons_y, button_width, 68.0F};
             mac_button(overlay_, button, overlay_label(row), index == 0,
                        control_focus("modal-" + row.key, static_cast<int>(index) == view.focused_row), !row.enabled, "", false,
                        kPanel);
             choice_caption(overlay_, button, row);
         }
-        ui::paragraph(overlay_, fonts_.regular, modal.body, left, panel.y + 610.0F, 22.0F, panel.w - 2.0F * pad, 32.0F,
-                      kSecondary, 2);
+        ui::paragraph(overlay_, fonts_.regular, modal.body, left, buttons_y + 178.0F, 22.0F, body_width, 32.0F, kSecondary,
+                      body_lines);
     }
 
     // A dialog with a web page (release notes): the title, the text, then a strip with the page as a

@@ -26,8 +26,10 @@ CloudReport Report(const cloud::CloudPlan& plan) {
   // No baseline for this account yet and both sides differ: the first sync on this device.
   report.first_sync = plan.status == cloud::PlanStatus::kConflict && plan.requires_account_confirmation;
   report.first_overwrite = plan.status == cloud::PlanStatus::kConflict && plan.first_overwrite;
+  report.remote_device = plan.remote_device;
   if (plan.status == cloud::PlanStatus::kConflict) {
     report.changed_both = plan.changed_both;
+    report.emptied = plan.emptied;
     report.deleted_here = plan.deleted_here;
     report.deleted_in_cloud = plan.deleted_in_cloud;
     const auto choice = [](const cloud::ChoiceOutcome& outcome) {
@@ -78,7 +80,7 @@ SteamCloudRunner::SteamCloudRunner(cloud::CloudHooks hooks) : sync_(std::move(ho
 cloud::GameSaveLocation SteamCloudRunner::SaveLocation(const CloudLocation& location) {
   return {App(location), location.game_root,
           location.prefix_root.empty() ? location.state_root + "/prefix" : location.prefix_root,
-          location.state_root, location.prefix_root.empty() ? std::string() : location.steam_user_root};
+          location.state_root, location.prefix_root.empty() ? std::string() : location.steam_user_root, location.owned};
 }
 
 CloudReport SteamCloudRunner::Check(const StoredSession& session, const CloudLocation& location,
@@ -92,7 +94,7 @@ CloudReport SteamCloudRunner::Check(const StoredSession& session, const CloudLoc
     // (#1395). Nothing moves and nothing is offered to choose until the game is set up.
     report.state = CloudState::kWaiting;
     report.message = "Saves sync once the game is set up.";
-    report.conflicts = report.changed_both = report.deleted_here = report.deleted_in_cloud = 0;
+    report.conflicts = report.changed_both = report.deleted_here = report.deleted_in_cloud = report.emptied = 0;
     report.first_sync = report.first_overwrite = false;
     report.use_local = report.use_cloud = {};
     report.choices = false;
@@ -138,6 +140,7 @@ CloudReport SteamCloudRunner::Apply(const StoredSession& session, const CloudLoc
   report.state = outcome.ok ? CloudState::kSynced : CloudState::kFailed;
   report.message = outcome.message;
   report.canceled = !outcome.ok && outcome.canceled;
+  if (outcome.ok && outcome.uploaded > 0) report.remote_device = "This PS5";
   if (outcome.ok) {  // both sides as they are now, not as the check found them
     report.local_files = outcome.local_files;
     report.remote_files = outcome.remote_files;
@@ -151,7 +154,7 @@ CloudReport SteamCloudRunner::Apply(const StoredSession& session, const CloudLoc
          outcome.detail.empty() ? outcome.message : outcome.message + " (" + outcome.detail + ")");
   report.first_sync = false;
   report.first_overwrite = false;
-  report.changed_both = report.deleted_here = report.deleted_in_cloud = 0;
+  report.changed_both = report.deleted_here = report.deleted_in_cloud = report.emptied = 0;
   report.use_local = report.use_cloud = {};
   report.choices = false;
   return report;
@@ -184,6 +187,33 @@ bool SteamCloudRunner::RemoveLocal(const CloudLocation& location, std::string* m
   const bool ok = sync_.RemoveLocal(SaveLocation(location), message);
   if (log_) log_(App(location), ok ? "remove-local-ok" : "remove-local-failed", *message);
   return ok;
+}
+
+std::vector<CloudVersion> SteamCloudRunner::Versions(const std::string& state_root) {
+  std::vector<CloudVersion> versions;
+  for (auto& kept : cloud::CloudSync::Versions(state_root))
+    versions.push_back({kept.id, kept.cloud, kept.whole, kept.kept, kept.files, kept.bytes, kept.latest, std::move(kept.device)});
+  return versions;
+}
+
+bool SteamCloudRunner::RestoreVersion(const CloudLocation& location, const std::string& id, bool cloud, std::string* message) {
+  if (NotSetUp(location)) {
+    *message = "Older saves come back once the game is set up. Press Play first.";
+    return false;
+  }
+  plans_.erase(App(location));
+  const bool ok = sync_.RestoreVersion(SaveLocation(location), id, cloud, message);
+  if (log_) log_(App(location), ok ? "restore-version-ok" : "restore-version-failed", *message);
+  return ok;
+}
+
+std::optional<std::vector<runtime::AccountSaves::LooseFile>> SteamCloudRunner::LooseFiles(const runtime::SaveSet& set,
+                                                                                           const std::string& index_folder) {
+  const auto files = cloud::CloudSync::IndexedFiles({0, set.game_root, set.prefix_root, set.state_root}, index_folder);
+  if (!files) return std::nullopt;
+  std::vector<runtime::AccountSaves::LooseFile> loose;
+  for (const auto& file : *files) loose.push_back({file.root == cloud::SaveRoot::kGame, file.path});
+  return loose;
 }
 
 }  // namespace playden::steam

@@ -64,6 +64,9 @@ bool SaveStatus(const std::string& state_root, const CloudReport& report) {
             std::to_string(report.deleted_in_cloud) + "\nuse_local=" + choice(report.use_local) + "\nuse_cloud=" +
             choice(report.use_cloud) + "\n";
   }
+  if (report.emptied) text += "emptied=" + std::to_string(report.emptied) + "\n";
+  if (!report.remote_device.empty()) text += "remote_device=" + report.remote_device + "\n";
+  if (report.owner_unknown) text += "owner_unknown=1\n";
   const auto path = state_root + "/" + kStatusFile;
   const auto temporary = path + ".playden-partial";
   FILE* file = std::fopen(temporary.c_str(), "wb");
@@ -106,6 +109,9 @@ std::optional<CloudReport> LoadStatus(const std::string& state_root) {
     else if (key == "remote_bytes") report.remote_bytes = number();
     else if (key == "local_latest") report.local_latest = number();
     else if (key == "remote_latest") report.remote_latest = number();
+    else if (key == "emptied") report.emptied = number();
+    else if (key == "remote_device") report.remote_device = value;
+    else if (key == "owner_unknown") report.owner_unknown = value == "1";
     else if (key == "reasons" || key == "use_local" || key == "use_cloud") {
       // Exactly 3 (reasons) or 4 counts, digits only, each well below anything a game holds.
       std::vector<std::size_t> parts;
@@ -133,7 +139,7 @@ std::optional<CloudReport> LoadStatus(const std::string& state_root) {
   }
   report.choices = choices == 7;
   if (!report.choices) {
-    report.changed_both = report.deleted_here = report.deleted_in_cloud = 0;
+    report.changed_both = report.deleted_here = report.deleted_in_cloud = report.emptied = 0;
     report.use_local = report.use_cloud = {};
   }
   std::fclose(file);
@@ -217,6 +223,8 @@ void CloudService::Finish(const CloudLocation& location, CloudReport report) {
   report.checked = now;
   report.queued = false;
   report.moved_bytes = report.total_bytes = 0;
+  report.versions = runner_.Versions(location.state_root);
+  report.owner_offered = offered_.count(location.id) > 0;
   SaveStatus(location.state_root, report);
   Set(location.id, std::move(report));
 }
@@ -261,6 +269,12 @@ std::uint64_t CloudService::Resolve(const CloudLocation& location, CloudResoluti
   return games_[location.id].serial;
 }
 
+void CloudService::SetAccountSaves(runtime::AccountSaves* saves, std::function<std::string(std::uint64_t)> key) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  account_saves_ = saves;
+  account_key_ = std::move(key);
+}
+
 void CloudService::Restore(const std::string& saves_root) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (stopping_ || saves_root.empty()) return;
@@ -269,6 +283,117 @@ void CloudService::Restore(const std::string& saves_root) {
   request.saves_root = saves_root;
   pending_.push_back(std::move(request));
   wake_.notify_all();
+}
+
+void CloudService::AccountChanged(const std::string& saves_root, std::uint64_t steam_id) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (stopping_ || saves_root.empty()) return;
+  Request request;
+  request.kind = Kind::kRestore;
+  request.reset = true;
+  request.steam_id = steam_id;
+  request.saves_root = saves_root;
+  pending_.push_back(std::move(request));
+  wake_.notify_all();
+}
+
+// A request for one game that shows as syncing from now on. mutex_ held.
+std::uint64_t CloudService::Queue(Request request, const char* message) {
+  const auto id = request.location.id;
+  if (stopping_ || !id.steam_app() || pending_.size() >= kMaxPending) return 0;
+  const auto current = games_.find(id);
+  if (current != games_.end() && Busy(current->second.state)) return 0;
+  CloudReport report = current == games_.end() ? CloudReport{} : current->second;
+  report.state = CloudState::kSyncing;
+  report.message = message;
+  Set(id, std::move(report));
+  pending_.push_back(std::move(request));
+  wake_.notify_all();
+  return games_[id].serial;
+}
+
+std::uint64_t CloudService::AnswerOwner(const CloudLocation& location, bool mine) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Request request;
+  request.kind = Kind::kOwner;
+  request.location = location;
+  request.mine = mine;
+  return Queue(std::move(request), "Checking Steam Cloud…");
+}
+
+std::uint64_t CloudService::RestoreVersion(const CloudLocation& location, const std::string& id, bool cloud) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Request request;
+  request.kind = Kind::kRestoreVersion;
+  request.location = location;
+  request.version = id;
+  request.cloud_version = cloud;
+  return Queue(std::move(request), "Restoring an older save…");
+}
+
+void CloudService::ForgetBaseline(const CloudLocation& location) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (stopping_ || !location.id.steam_app() || location.state_root.empty()) return;
+  Request request;
+  request.kind = Kind::kForgetBaseline;
+  request.location = location;
+  pending_.push_back(std::move(request));
+  wake_.notify_all();
+}
+
+// Which account last used this console's saves, in saves_root/last-account.txt. Once another one signs in, saves that
+// nobody is known to own were not made by it: they are put away rather than shown to it.
+void CloudService::NoteAccount(const std::string& saves_root, const std::string& account) {
+  if (account.empty()) return;
+  const auto path = saves_root + "/last-account.txt";
+  std::string last;
+  if (FILE* file = std::fopen(path.c_str(), "rb")) {
+    std::vector<char> line(256);
+    if (std::fgets(line.data(), static_cast<int>(line.size()), file)) last.assign(line.data(), std::strcspn(line.data(), "\r\n"));
+    std::fclose(file);
+  }
+  if (last == account) return;
+  if (!last.empty()) switching_ = true;
+  struct stat info {};
+  if (stat(saves_root.c_str(), &info) != 0 && mkdir(saves_root.c_str(), 0777) != 0) return;
+  const auto temporary = path + ".playden-partial";
+  FILE* file = std::fopen(temporary.c_str(), "wb");
+  if (!file) return;
+  const bool written = std::fputs((account + "\n").c_str(), file) >= 0;
+  if (std::fclose(file) != 0 || !written || std::rename(temporary.c_str(), path.c_str()) != 0) std::remove(temporary.c_str());
+}
+
+runtime::SaveSet CloudService::Saves(const CloudLocation& location) {
+  return {location.state_root, location.prefix_root, location.game_root};
+}
+
+std::optional<CloudReport> CloudService::Claim(const StoredSession& session, CloudLocation* location, bool* switched) {
+  if (!account_saves_ || !account_key_) return std::nullopt;
+  runtime::ClaimOptions options;
+  options.switching = switching_;
+  const auto claim = account_saves_->Claim(Saves(*location), account_key_(session.steam_id), options);
+  if (switched) *switched = claim.switched;
+  CloudReport report;
+  switch (claim.status) {
+    case runtime::SaveClaim::kOurs:
+      location->owned = !claim.uncertain;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (claim.offered) offered_.insert(location->id);
+        else offered_.erase(location->id);
+      }
+      return std::nullopt;
+    case runtime::SaveClaim::kLater: return std::nullopt;  // no bottle yet: Check only looks
+    case runtime::SaveClaim::kUnknown:
+      report.state = CloudState::kNeedsAccount;
+      report.owner_unknown = true;
+      report.message = "Playden doesn't know whose saves these are. Choose before they sync.";
+      return report;
+    case runtime::SaveClaim::kFailed: break;
+  }
+  report.state = CloudState::kFailed;
+  report.message = claim.message;
+  return report;
 }
 
 void CloudService::StartJob(CloudJobKind kind, std::vector<CloudLocation> locations) {
@@ -303,19 +428,10 @@ void CloudService::StopJob() {
 
 std::uint64_t CloudService::RemoveLocal(const CloudLocation& location) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (stopping_ || !location.id.steam_app() || pending_.size() >= kMaxPending) return 0;
-  const auto current = games_.find(location.id);
-  if (current != games_.end() && Busy(current->second.state)) return 0;
-  CloudReport report = current == games_.end() ? CloudReport{} : current->second;
-  report.state = CloudState::kSyncing;
-  report.message = "Deleting saves…";
-  Set(location.id, std::move(report));
   Request request;
   request.kind = Kind::kRemove;
   request.location = location;
-  pending_.push_back(std::move(request));
-  wake_.notify_all();
-  return games_[location.id].serial;
+  return Queue(std::move(request), "Deleting saves…");
 }
 
 void CloudService::Forget(const CloudLocation& location) {
@@ -379,11 +495,15 @@ void CloudService::RunJob(const StoredSession& session, const Request& request) 
     drift = runner_.QuickCheck(session, locations, cancel_);
     drift.resize(locations.size(), CloudDrift::kUnknown);
   }
+  const auto account = account_saves_ && account_key_ ? account_key_(session.steam_id) : std::string();
   // Steam unreachable: two failed checks in a row end the job rather than failing every game slowly.
   int failures = 0;
   for (std::size_t index = 0; index < locations.size(); ++index) {
     if (cancel_.load() || stop_job_.load() || failures >= 2) break;
-    const auto& location = locations[index];
+    auto location = locations[index];
+    // Another account's saves are in place (or nobody's yet): the quick check compared those, so it says nothing about
+    // this account's. They are swapped below, once the game is known not to run, and then checked in full.
+    const bool in_place = account.empty() || account_saves_->InPlace(Saves(location), account);
     CloudReport current;
     bool known = false;
     {
@@ -395,7 +515,7 @@ void CloudService::RunJob(const StoredSession& session, const Request& request) 
       }
       // A game whose own check is already waiting is left to that check.
       bool skip = known && Busy(current.state);
-      if (!skip && request.job == CloudJobKind::kQuickCheck && known && Settled(current.state)) {
+      if (!skip && in_place && request.job == CloudJobKind::kQuickCheck && known && Settled(current.state)) {
         // Unchanged since a settled result needs nothing; a game without Steam Cloud has no index and
         // is only checked again by Sync all.
         skip = drift[index] == CloudDrift::kUnchanged ||
@@ -429,7 +549,8 @@ void CloudService::RunJob(const StoredSession& session, const Request& request) 
       ++job_.done;
       continue;
     }
-    auto report = CheckAndApply(session, location, cancel_);
+    auto claimed = Claim(session, &location);
+    auto report = claimed ? std::move(*claimed) : CheckAndApply(session, location, cancel_);
     // Playden quitting stopped the check: not a result to keep.
     if (report.state == CloudState::kFailed && report.canceled) break;
     failures = report.state == CloudState::kFailed ? failures + 1 : 0;
@@ -458,17 +579,37 @@ void CloudService::Run() {
     }
     if (request.kind == Kind::kRestore) {
       std::vector<std::pair<GameId, CloudReport>> restored;
+      // The results of the account that is signed in: another account's are in its own folder.
+      std::string account;
+      if (account_saves_ && account_key_ && request.steam_id != 0) account = account_key_(request.steam_id);
+      else if (account_saves_ && account_key_)
+        if (const auto session = sessions_.Load(); session.ok() && session.value()) account = account_key_(session.value()->steam_id);
+      NoteAccount(request.saves_root, account);
       if (DIR* directory = opendir(request.saves_root.c_str())) {
         while (dirent* entry = readdir(directory)) {
           char* end = nullptr;
           const auto id = std::strtoull(entry->d_name, &end, 10);
           if (id == 0 || !end || *end != '\0') continue;
-          if (auto report = LoadStatus(request.saves_root + "/" + entry->d_name))
-            restored.emplace_back(GameId::Steam(static_cast<std::uint32_t>(id)), std::move(*report));
+          const auto state_root = request.saves_root + "/" + entry->d_name;
+          const auto folder = account.empty() ? state_root : runtime::AccountSaves::SyncFolder(state_root, account);
+          if (folder.empty()) continue;
+          auto report = LoadStatus(folder);
+          if (!report) continue;
+          report->versions = runner_.Versions(folder);
+          restored.emplace_back(GameId::Steam(static_cast<std::uint32_t>(id)), std::move(*report));
         }
         closedir(directory);
       }
       std::lock_guard<std::mutex> lock(mutex_);
+      if (request.reset)
+        for (auto& [id, report] : games_)
+          if (!Busy(report.state)) {
+            const bool queued = report.queued;
+            report = CloudReport{};
+            report.state = CloudState::kIdle;
+            report.queued = queued;
+            report.serial = ++revision_;
+          }
       for (auto& [id, report] : restored) {
         // Only games this run knows nothing about yet; a result from this run is newer.
         const auto [slot, added] = games_.try_emplace(id);
@@ -480,10 +621,21 @@ void CloudService::Run() {
       continue;
     }
     if (request.kind == Kind::kForget) {
-      RemoveTree(request.location.state_root);
+      // Other accounts' saves are in the same folder: only what belongs to the ones in place goes.
+      struct stat info {};
+      if (account_saves_ && lstat((request.location.state_root + "/accounts").c_str(), &info) == 0)
+        account_saves_->Forget(Saves(request.location), true);
+      else
+        RemoveTree(request.location.state_root);
       std::lock_guard<std::mutex> lock(mutex_);
       games_.erase(request.location.id);
       ++revision_;
+      continue;
+    }
+    if (request.kind == Kind::kForgetBaseline) {
+      std::remove((request.location.state_root + "/cloud-baseline.txt").c_str());
+      std::remove((request.location.state_root + "/cloud-index.txt").c_str());
+      std::remove((request.location.state_root + "/cloud-restored.txt").c_str());
       continue;
     }
     const auto session = sessions_.Load();
@@ -513,6 +665,21 @@ void CloudService::Run() {
     CloudReport report;
     if (!signed_in) {
       report.message = "Sign in to Steam to sync saves.";
+    } else if (auto claimed = request.kind == Kind::kOwner ? std::nullopt : Claim(*session.value(), &request.location)) {
+      report = std::move(*claimed);
+    } else if (request.kind == Kind::kOwner) {
+      if (account_saves_ && account_key_)
+        account_saves_->Answer(Saves(request.location), account_key_(session.value()->steam_id), request.mine);
+      if (auto left = Claim(*session.value(), &request.location)) report = std::move(*left);
+      else report = CheckAndApply(*session.value(), request.location, cancel_);
+    } else if (request.kind == Kind::kRestoreVersion) {
+      std::string message;
+      if (!runner_.RestoreVersion(request.location, request.version, request.cloud_version, &message)) {
+        report.message = message;
+      } else {
+        report = CheckAndApply(*session.value(), request.location, cancel_);
+        report.message = message + " · " + report.message;
+      }
     } else if (request.kind == Kind::kSync) {
       report = CheckAndApply(*session.value(), request.location, cancel_);
     } else if (request.kind == Kind::kRemove) {
@@ -551,6 +718,8 @@ void CloudService::Run() {
           active_ = request.location.id;
         }
         report = runner_.Apply(*session.value(), request.location, resolution, request.confirm_account, cancel_);
+        if (report.state == CloudState::kSynced && request.confirm_account && account_saves_ && account_key_)
+          account_saves_->Confirm(Saves(request.location), account_key_(session.value()->steam_id));
         std::lock_guard<std::mutex> lock(mutex_);
         active_ = {};
       }

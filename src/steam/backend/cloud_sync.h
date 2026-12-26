@@ -45,6 +45,9 @@ struct GameSaveLocation {
   // ISteamRemoteStorage files in its own folder, userdata/<Steam3 account ID>. Paths keep naming the emulator's folder;
   // only where they are read and written moves.
   std::string steam_user_root;
+  // Playden keeps each account's saves apart, and the ones here are this account's (runtime/account_saves.h): the first
+  // upload needs no confirmation of the account. Never set for saves that may be somebody else's.
+  bool owned = false;
 };
 
 struct FileFact {
@@ -57,8 +60,9 @@ struct FileFact {
 enum class Action { kUnchanged, kDownload, kUpload, kDeleteLocal, kDeleteRemote, kConflict, kUnavailable };
 
 // Why a file needs the player's choice, against the last sync: changed on both sides, or deleted on one side and
-// unchanged on the other. kNone for a conflict with no last sync to compare with (the first sync on this device).
-enum class ConflictReason { kNone, kChangedBoth, kDeletedHere, kDeletedInCloud };
+// unchanged on the other, or empty (0 bytes) on one side where the other still holds data. kNone for a conflict with no last
+// sync to compare with (the first sync on this device).
+enum class ConflictReason { kNone, kChangedBoth, kDeletedHere, kDeletedInCloud, kEmptyHere, kEmptyInCloud };
 
 struct Decision {
   std::string remote_name;
@@ -102,7 +106,8 @@ struct CloudPlan {
   // This console would replace Cloud saves before it ever uploaded any for this game: asked first.
   bool first_overwrite = false;
   // For a conflict: how many files have each reason, and what each choice would do.
-  std::size_t changed_both = 0, deleted_here = 0, deleted_in_cloud = 0;
+  std::size_t changed_both = 0, deleted_here = 0, deleted_in_cloud = 0, emptied = 0;
+  std::string remote_device;  // what uploaded the newest Cloud save, when Steam says
   ChoiceOutcome use_local, use_cloud;
 };
 
@@ -130,6 +135,22 @@ struct CloudOutcome {
   std::uint64_t local_bytes = 0, remote_bytes = 0, local_latest = 0, remote_latest = 0;
 };
 
+// An older copy of a game's saves, kept in state_root/backup before a sync, a delete or a restore replaced it.
+struct SaveVersion {
+  std::string id;          // the folder's name: the Unix time it was kept
+  bool cloud = false;      // what Steam Cloud held, rather than this console
+  bool whole = false;      // every save of that moment; otherwise only the files that were about to be replaced
+  std::int64_t kept = 0;
+  std::size_t files = 0;
+  std::uint64_t bytes = 0, latest = 0;  // latest: the newest change among them, 0 when unknown
+  std::string device;      // cloud: what uploaded them, when Steam said
+};
+
+// The copies kept of each side (this console's saves, Steam Cloud's).
+inline constexpr std::size_t kKeptVersions = 5;
+// A game with more saves than this keeps only the files that are about to be replaced.
+inline constexpr std::uint64_t kMaxWholeVersionBytes = 1024ULL * 1024 * 1024;
+
 inline constexpr std::size_t kMaxLocalSaveFiles = 10'000;
 inline constexpr std::uint64_t kMaxLocalSaveBytes = 8ULL * 1024 * 1024 * 1024;
 inline constexpr const char* kMachineName = "Playden";
@@ -137,9 +158,10 @@ inline constexpr const char* kMachineName = "Playden";
 std::string AccountKey(std::uint64_t steam_id);
 
 // Steam Cloud save sync for one game, run synchronously on a worker thread. Timestamps never pick
-// a winner: a file changed on both sides since the last sync is a conflict for the player. Local
-// files are backed up under state_root before they are replaced or removed, and so are the Cloud
-// copies an upload replaces or removes (under cloud/). A Cloud copy Steam serves damaged (not the size
+// a winner: a file changed on both sides since the last sync is a conflict for the player, and so is an
+// empty file where the other side has data. Every download is on this device, whole and checked, before
+// the first save here is replaced. The saves here are backed up under state_root before any of them is
+// replaced or removed, and so are the Cloud's before an upload changes them (under cloud/): SaveVersion. A Cloud copy Steam serves damaged (not the size
 // and SHA-1 it lists) is kept as it arrived: a download of it fails (one copy per file in
 // cloud-damaged/), an upload replaces or removes it (copy in that backup's cloud-damaged/). The first upload from this console that would replace Cloud saves is asked first
 // (CloudPlan::first_overwrite).
@@ -163,8 +185,18 @@ class CloudSync {
   // Removes the save files the last check found on this device, backed up under state_root first.
   // Cloud is not touched; the next Check offers the Cloud copies again.
   bool RemoveLocal(const GameSaveLocation& location, std::string* message);
+  // The older copies kept of this game's saves, newest first.
+  static std::vector<SaveVersion> Versions(const std::string& state_root);
+  // Puts an older copy back on this device; what is here now is kept as a version first. The restored saves count as the
+  // newest: the next sync uploads them, and asks only if Steam Cloud changed since the last one.
+  bool RestoreVersion(const GameSaveLocation& location, const std::string& id, bool cloud, std::string* message);
+  // The save files the last check found or would look for on this device now, from the index in index_folder (state_root
+  // when empty). Nothing without an index.
+  static std::optional<std::vector<LocalSavePath>> IndexedFiles(const GameSaveLocation& location,
+                                                                const std::string& index_folder = {});
 
  private:
+  std::int64_t Now() const;
   CloudHooks hooks_;
 };
 

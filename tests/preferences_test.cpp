@@ -124,6 +124,42 @@ void MissingPreferencesUseDefaultsWithoutAnError() {
   Check(loaded.diagnostic.empty(), "first run does not show an error");
 }
 
+// Automatic Cloud saves are on for a new install and for a console coming from an older Playden, once; after that the
+// player's own setting stays.
+void AutomaticCloudSavesTurnOnOnce() {
+  {
+    TemporaryDirectory directory;
+    playden::Storage storage(directory.path());
+    playden::PreferencesStore store(storage);
+    Check(store.Load().preferences.cloud_saves_auto, "a new install syncs Cloud saves automatically");
+    auto chosen = store.Load().preferences;
+    Check(chosen.cloud_saves_auto, "and still does at the next start");
+    chosen.cloud_saves_auto = false;
+    Check(store.Save(chosen).ok() && !store.Load().preferences.cloud_saves_auto, "turned off, it stays off");
+  }
+  TemporaryDirectory directory;
+  playden::Storage storage(directory.path());
+  playden::PreferencesStore store(storage);
+  const std::string older = "version=3\nreduce_motion=1\ntitle_store_suffix=0\ncloud_saves_auto=0\n";
+  Check(storage.WriteAtomic("preferences.conf", playden::Bytes(older.begin(), older.end())).ok(), "an older file is written");
+  const auto loaded = store.Load();
+  Check(loaded.status == playden::PreferencesLoadStatus::kLoaded && loaded.preferences.cloud_saves_auto &&
+            loaded.preferences.reduce_motion && !loaded.preferences.title_store_suffix,
+        "an older Playden's preferences get automatic Cloud saves, and keep the rest");
+  Check(storage.WriteAtomic("preferences.conf", playden::Bytes(older.begin(), older.end())).ok() &&
+            !store.Load().preferences.cloud_saves_auto,
+        "only once: the same file afterwards is the player's choice");
+  // A file that can't be read is not written over for it.
+  TemporaryDirectory damaged_directory;
+  playden::Storage damaged_storage(damaged_directory.path());
+  playden::PreferencesStore damaged(damaged_storage);
+  const std::string garbage = "version=99\nwhat\n";
+  Check(damaged_storage.WriteAtomic("preferences.conf", playden::Bytes(garbage.begin(), garbage.end())).ok(), "a damaged file is written");
+  const auto refused = damaged.Load();
+  Check(refused.status != playden::PreferencesLoadStatus::kLoaded && !refused.preferences.cloud_saves_auto,
+        "a damaged file keeps its diagnostics");
+}
+
 void PreferencesPersistAcrossStoreInstances() {
   TemporaryDirectory directory;
   playden::Storage storage(directory.path());
@@ -584,6 +620,8 @@ void OlderPreferencesUseAutomaticDownloadServer() {
       "reduce_motion=1\n", "title_store_suffix=1\n", "cloud_saves_auto=1\n",
       "steam_sign_in_password=1\n", "downloads_slow_network=1\n", "steam_stay_signed_in=0\n",
       "beta_updates=1\n"};
+  // The player's own Cloud saves setting is kept from here on (AutomaticCloudSavesTurnOnOnce covers the switch).
+  Check(store.Save(playden::Preferences{}).ok(), "this console already has its Cloud saves setting");
   std::string values;
   for (int version = 1; version <= 7; ++version) {
     values += fields[version - 1];
@@ -828,6 +866,7 @@ int main() {
   StorageWritesAndReadsBytesAtomically();
   StorageRejectsOversizedReads();
   MissingPreferencesUseDefaultsWithoutAnError();
+  AutomaticCloudSavesTurnOnOnce();
   PreferencesPersistAcrossStoreInstances();
   CorruptPreferencesRestoreDefaultsWithVisibleDiagnostic();
   TornPreferencesAreSetAside();

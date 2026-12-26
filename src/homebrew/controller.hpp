@@ -575,6 +575,23 @@ class Controller {
   std::optional<PendingJob> pending_job_;
   bool cloud_restored_ = false;
   bool startup_quick_check_ = false;
+  // The Steam account Cloud saves are for (0: none yet). A change makes the Cloud service forget the other account's
+  // results and put this one's saves in place for every game.
+  std::uint64_t cloud_account_ = 0;
+  bool cloud_account_changed_ = false;
+  // Games whose "Enable Cloud Saves" is off: a file in the game's save state folder, read once the folder is known.
+  std::set<GameId> cloud_off_;
+  bool cloud_off_loaded_ = false;
+  bool CloudOn(GameId id) const { return CloudCapable(id) && !cloud_off_.count(id); }
+  void SetCloudOn(GameId id, bool on);
+  // Sessions and installs whose saves still have to reach Steam Cloud, and when a failed sync is tried again.
+  struct OwedSync {
+    int attempts = 0;
+    std::optional<std::chrono::steady_clock::time_point> retry;
+    std::uint64_t serial = 0;  // the Cloud service's serial its sync was sent at; 0 while it waits to be sent
+  };
+  std::map<GameId, OwedSync> owed_sync_;
+  bool cloud_dirty_ = false;  // the model's Cloud games are projected again though the service's revision is the same
   std::optional<std::chrono::steady_clock::time_point> last_quick_check_;
   // Games whose title may have been running when a job started: they sync once it stops.
   std::set<GameId> after_play_;

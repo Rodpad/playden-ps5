@@ -7,6 +7,13 @@
 
 namespace playden::runtime {
 
+// The folders of a bottle's Windows user folder that wineboot makes on a PC and the kit (which lists files only) never
+// brings, as all of them are empty in the template: Unity's persistent data path needs AppData/LocalLow (Caves of Qud
+// stops at startup without it), and TEMP and TMP name AppData/Local/Temp.
+inline constexpr const char* kProfileFolders[] = {"AppData/LocalLow", "AppData/Local", "AppData/Local/Temp",
+                                                  "AppData/Roaming", "Documents", "Saved Games", "Desktop", "Downloads",
+                                                  "Music", "Pictures", "Videos"};
+
 // A folder of a game's Steam Cloud saves inside the bottle's Windows user folder (drive_c/users/prospero), as the
 // download's facts name it and the bottle gets it (SteamworksIdentity::save_folders, InstallService::AddProfileFolders):
 // a path relative to that folder with '/' separators, at most kMaxProfileSaveFolderDepth plain names (no ".", "..",

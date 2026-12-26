@@ -1,6 +1,7 @@
 #pragma once
 
 #include "library/model.h"
+#include "runtime/account_saves.h"
 #include "steam/session_store.h"
 
 #include <atomic>
@@ -10,6 +11,8 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -50,6 +53,19 @@ struct CloudLocation {
   // Checked but never changed by a job (an uninstalled game's kept bottle): transfers wait as kWaiting
   // until the player asks with Sync.
   bool check_only = false;
+  // Set by the service: the saves here are the signed-in account's (runtime/account_saves.h).
+  bool owned = false;
+};
+
+// An older copy of a game's saves the player can put back (cloud::SaveVersion).
+struct CloudVersion {
+  std::string id;
+  bool cloud = false, whole = false;
+  std::int64_t kept = 0;
+  std::size_t files = 0;
+  std::uint64_t bytes = 0, latest = 0;
+  std::string device;
+  bool operator==(const CloudVersion&) const = default;
 };
 
 // What one choice in a conflict does to a game's saves (every transfer of that sync).
@@ -69,9 +85,15 @@ struct CloudReport {
   bool first_overwrite = false;  // a conflict because this console's first upload would replace Cloud saves
   // A conflict's files by reason since the last sync, and what each choice does. choices is false for a report an
   // older Playden saved: nothing is known about them.
-  std::size_t changed_both = 0, deleted_here = 0, deleted_in_cloud = 0;
+  std::size_t changed_both = 0, deleted_here = 0, deleted_in_cloud = 0, emptied = 0;
   CloudChoice use_local, use_cloud;
   bool choices = false;
+  std::string remote_device;  // what uploaded the newest Cloud save, when Steam says
+  // kNeedsAccount because nothing says which account the saves here belong to: AnswerOwner settles it.
+  bool owner_unknown = false;
+  // Saves without an owner were put away on this console, and this account hasn't said if they are its own.
+  bool owner_offered = false;
+  std::vector<CloudVersion> versions;  // newest first
   bool canceled = false;  // failed only because the service canceled it (Playden quitting): never saved
   // Filled in by the service.
   std::int64_t last_sync = 0;  // Unix time saves were last in step (synced or found up to date)
@@ -101,6 +123,14 @@ class CloudRunner {
   // Deletes the game's save files on this device (backed up first).
   virtual bool RemoveLocal(const CloudLocation&, std::string* message) {
     *message = "Saves cannot be deleted here.";
+    return false;
+  }
+  // The older copies kept of the game's saves, newest first.
+  virtual std::vector<CloudVersion> Versions(const std::string& state_root) { (void)state_root; return {}; }
+  // Puts one back on this device (what is here is kept first); the next Check counts it as the newest.
+  virtual bool RestoreVersion(const CloudLocation&, const std::string& id, bool cloud, std::string* message) {
+    (void)id; (void)cloud;
+    *message = "Older saves cannot be restored here.";
     return false;
   }
   // Called during Apply with the bytes moved so far.
@@ -147,8 +177,19 @@ class CloudService {
   // Checks again, then applies the choice while it still applies: a choice restored from an earlier
   // run has no plan in memory, and Cloud may have moved on since it was shown.
   std::uint64_t Resolve(const CloudLocation& location, CloudResolution resolution, bool confirm_account);
-  // Reads the last results kept under saves_root/<id> for games not known yet.
+  // Keeps each account's saves apart: before anything else happens to a game's saves, the signed-in account's are put in
+  // place. `key` makes the account's opaque key of its Steam ID. Set before the first request; `saves` outlives the service.
+  void SetAccountSaves(runtime::AccountSaves* saves, std::function<std::string(std::uint64_t)> key);
+  // Reads the last results kept under saves_root/<id> for games not known yet: those of the signed-in account.
   void Restore(const std::string& saves_root);
+  // The signed-in account changed: every result known so far was another account's. Forgets them and reads this one's.
+  void AccountChanged(const std::string& saves_root, std::uint64_t steam_id);
+  // The player said whose the saves without an owner are (CloudReport::owner_unknown, owner_offered); then syncs.
+  std::uint64_t AnswerOwner(const CloudLocation& location, bool mine);
+  // Puts an older copy of the saves back, then syncs it.
+  std::uint64_t RestoreVersion(const CloudLocation& location, const std::string& id, bool cloud);
+  // What the last sync knew, for saves deleted together with their game: a later install downloads Cloud's without asking.
+  void ForgetBaseline(const CloudLocation& location);
   // One job at a time; a second is ignored while one runs.
   void StartJob(CloudJobKind kind, std::vector<CloudLocation> locations);
   // Stops the running job after the game it is on.
@@ -159,7 +200,7 @@ class CloudService {
   // (its title runs). Such games are skipped and listed by TakeDeferred.
   void SetGate(std::function<bool(GameId)> may_move);
   std::vector<GameId> TakeDeferred();
-  // Forgets a game: its last result and its state folder (baseline, index, backups).
+  // Forgets a game: its last result and its state folder (baseline, index, backups). Another account's saves stay.
   void Forget(const CloudLocation& location);
   void SetClock(std::function<std::int64_t()> now);
   CloudSnapshot Snapshot();
@@ -167,7 +208,7 @@ class CloudService {
   static constexpr std::size_t kMaxPending = 16;
 
  private:
-  enum class Kind { kSync, kResolve, kRestore, kJob, kRemove, kForget };
+  enum class Kind { kSync, kResolve, kRestore, kJob, kRemove, kForget, kForgetBaseline, kOwner, kRestoreVersion };
   struct Request {
     Kind kind = Kind::kSync;
     CloudLocation location;
@@ -177,7 +218,17 @@ class CloudService {
     std::string saves_root;
     CloudJobKind job = CloudJobKind::kNone;
     std::vector<CloudLocation> locations;
+    bool reset = false;    // kRestore: another account's results go first
+    std::uint64_t steam_id = 0;  // kRestore: the account to read them for; 0: the saved session's
+    bool mine = false;     // kOwner
+    std::string version;   // kRestoreVersion
+    bool cloud_version = false;
   };
+  std::uint64_t Queue(Request request, const char* message);
+  // Puts the signed-in account's saves in place. A report ends the request: the player is asked, or it failed.
+  std::optional<CloudReport> Claim(const StoredSession& session, CloudLocation* location, bool* switched = nullptr);
+  static runtime::SaveSet Saves(const CloudLocation& location);
+  void NoteAccount(const std::string& saves_root, const std::string& account);
   void Run();
   void Set(GameId id, CloudReport report);
   // Settles a finished report: timestamps carried over, kept in the state folder.
@@ -189,6 +240,8 @@ class CloudService {
 
   CloudRunner& runner_;
   SessionRepository& sessions_;
+  runtime::AccountSaves* account_saves_ = nullptr;
+  std::function<std::string(std::uint64_t)> account_key_;
   std::mutex mutex_;
   std::condition_variable wake_;
   std::deque<Request> pending_;
@@ -200,6 +253,8 @@ class CloudService {
   std::function<std::int64_t()> now_;
   std::function<bool(GameId)> gate_;
   std::vector<GameId> deferred_;
+  bool switching_ = false;  // another account used this console before the signed-in one, this run: worker only
+  std::set<GameId> offered_;  // CloudReport::owner_offered, from the last claim
   std::atomic<bool> cancel_{false};
   std::atomic<bool> stop_job_{false};
   bool stopping_ = false;

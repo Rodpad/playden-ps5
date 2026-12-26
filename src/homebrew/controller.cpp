@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <utility>
 
 namespace playden::homebrew {
@@ -695,6 +696,11 @@ std::optional<steam::CloudLocation> Controller::CloudLocationFor(GameId id, bool
   return std::nullopt;
 }
 
+namespace {
+// In a game's save state folder: "Enable Cloud Saves" is off for it. Not per account: it is about the game on this console.
+constexpr const char* kCloudOffFile = "cloud-disabled";
+}  // namespace
+
 void Controller::QueueSavesJob(steam::CloudJobKind kind) {
   if (!cloud_ || saves_root_.empty()) return;
   if (cloud_->Snapshot().job.kind != steam::CloudJobKind::kNone) return;
@@ -729,6 +735,26 @@ void Controller::TickCloud() {
     cloud_->Restore(saves_root_);
     cloud_restored_ = true;
   }
+  if (!cloud_off_loaded_ && !saves_root_.empty()) {
+    cloud_off_loaded_ = true;
+    std::error_code error;
+    for (std::filesystem::directory_iterator entry(saves_root_, error), end; !error && entry != end; entry.increment(error))
+      if (const auto id = ParseKey(entry->path().filename().string());
+          id && std::filesystem::exists(entry->path() / kCloudOffFile, error))
+        cloud_off_.insert(*id);
+    model_.UpdateCloudOff(cloud_off_);
+  }
+  // Another account signed in: nothing the service knew is about its saves, and every game gets this account's saves
+  // put in place (the job below), before one can be started from the PS5 Home screen.
+  if (cloud_account_changed_ && !saves_root_.empty()) {
+    cloud_account_changed_ = false;
+    cloud_->AccountChanged(saves_root_, cloud_account_);
+    startup_quick_check_ = false;
+    last_quick_check_.reset();
+    owed_sync_.clear();
+    sync_after_session_.clear();
+    after_play_.clear();
+  }
   for (const auto id : cloud_->TakeDeferred()) after_play_.insert(id);
   const auto now = std::chrono::steady_clock::now();
   const bool signed_in = model_.state().account().authentication == AuthState::SignedIn;
@@ -758,16 +784,28 @@ void Controller::TickCloud() {
           cloud_->Forget({request.game_id, {}, saves_root_ + "/" + ToKey(request.game_id)});
         after_play_.erase(request.game_id);
         break;
+      case CloudRequestKind::EnableCloud:
+      case CloudRequestKind::DisableCloud:
+        SetCloudOn(request.game_id, request.kind == CloudRequestKind::EnableCloud);
+        break;
       default:
         cloud_foreground_[request.game_id] = kNotDispatched;
         transfers.push_back(request);
+        // Chosen in the dialog Play opened: the game starts once this ends with its saves in step.
+        if (request.then_play) {
+          sync_before_play_[request.game_id] = true;
+          play_without_sync_.erase(request.game_id);
+          play_notes_[request.game_id] = "Syncing saves before starting…";
+          ++play_notes_revision_;
+        }
         break;
     }
   }
   // Once per run, after sign-in and once the runtime knows the games: catch up with
   // sessions started from the PS5 Home screen since Playden last ran.
+  // With automatic sync off it only looks (below), and still puts the signed-in account's saves in place.
   const bool auto_sync = model_.state().cloud_saves_auto;
-  if (!startup_quick_check_ && auto_sync && signed_in && !saves_root_.empty() &&
+  if (!startup_quick_check_ && signed_in && !saves_root_.empty() &&
       (!runtime_ || runtime_->Shared()->status != RuntimeHostStatus::kStarting)) {
     startup_quick_check_ = true;
     QueueSavesJob(steam::CloudJobKind::kQuickCheck);
@@ -783,11 +821,20 @@ void Controller::TickCloud() {
     transfers.push_back({CloudRequestKind::Sync, id});
     cloud_foreground_[id] = kNotDispatched;
   }
+  // A sync that failed (no network, Steam busy) is owed: tried again after a while, and at every start of Playden.
+  for (auto& [id, owed] : owed_sync_)
+    if (owed.retry && now >= *owed.retry) {
+      owed.retry.reset();
+      sync_after_session_.insert(id);
+    }
   for (auto it = sync_after_session_.begin(); it != sync_after_session_.end();) {
-    if (!auto_sync || !CloudCapable(*it)) {
+    if (!auto_sync || !CloudOn(*it)) {
+      owed_sync_.erase(*it);
       it = sync_after_session_.erase(it);  // automatic sync is off: the player syncs from Saves
     } else if (game_roots_.count(*it) && !saves_root_.empty()) {
       transfers.push_back({CloudRequestKind::Sync, *it});
+      owed_sync_.try_emplace(*it);
+      cloud_dirty_ = true;
       it = sync_after_session_.erase(it);
     } else {
       ++it;
@@ -796,7 +843,7 @@ void Controller::TickCloud() {
   // Games that may have been running when a job started sync once they stop; asked again
   // every half minute.
   if (!auto_sync) after_play_.clear();
-  std::erase_if(after_play_, [this](const GameId& id) { return !CloudCapable(id); });
+  std::erase_if(after_play_, [this](const GameId& id) { return !CloudOn(id); });
   if (!after_play_.empty() && (!after_play_checked_ || now - *after_play_checked_ >= std::chrono::seconds(30))) {
     after_play_checked_ = now;
     for (const auto id : after_play_)
@@ -870,13 +917,27 @@ void Controller::TickCloud() {
     cloud_busy_.insert(request.game_id);
     if (request.kind == CloudRequestKind::Sync) uninstalls_.SyncDispatched(request.game_id);
     std::uint64_t serial = 0;
+    // "Enable Cloud Saves" is off for the game: it is looked at, and nothing moves.
+    auto asked = *location;
+    if (!CloudOn(request.game_id)) asked.check_only = true;
     switch (request.kind) {
-      case CloudRequestKind::Sync: serial = cloud_->Sync(*location); break;
+      case CloudRequestKind::Sync: serial = cloud_->Sync(asked); break;
+      case CloudRequestKind::OwnerMine: serial = cloud_->AnswerOwner(asked, true); break;
+      case CloudRequestKind::OwnerNotMine: serial = cloud_->AnswerOwner(asked, false); break;
+      case CloudRequestKind::RestoreVersion: serial = cloud_->RestoreVersion(asked, request.version, request.cloud_version); break;
       case CloudRequestKind::UseLocal: serial = cloud_->Resolve(*location, steam::CloudResolution::kUseLocal, true); break;
       case CloudRequestKind::UseCloud: serial = cloud_->Resolve(*location, steam::CloudResolution::kUseCloud, true); break;
       case CloudRequestKind::ConfirmAccount: serial = cloud_->Resolve(*location, steam::CloudResolution::kAutomatic, true); break;
       case CloudRequestKind::RemoveLocal: serial = cloud_->RemoveLocal(*location); break;
       default: break;
+    }
+    if (const auto owed = owed_sync_.find(request.game_id); owed != owed_sync_.end() && request.kind == CloudRequestKind::Sync) {
+      owed->second.serial = serial;
+      if (serial == 0) owed->second.retry = now + std::chrono::seconds(30);
+    }
+    if (serial == 0 && sync_before_play_.erase(request.game_id)) {
+      play_notes_[request.game_id] = "Cloud saves are busy. Press Play again in a moment.";
+      ++play_notes_revision_;
     }
     if (serial == 0) {
       // Cloud took nothing: no transfer runs for the game, and an uninstall waiting on it stops.
@@ -939,7 +1000,7 @@ void Controller::TickCloud() {
       const bool look_only = job.kind == steam::CloudJobKind::kQuickCheck && !model_.state().cloud_saves_auto;
       for (const auto id : job.ids)
         if (auto location = CloudLocationFor(id, true)) {
-          if (look_only) location->check_only = true;
+          if (look_only || !CloudOn(id)) location->check_only = true;
           locations.push_back(*location);
         }
       cloud_->StartJob(job.kind, std::move(locations));
@@ -965,7 +1026,8 @@ void Controller::TickCloud() {
       model_.UpdateSaveSizes(std::move(projected));
     }
   }
-  if (snapshot.revision == cloud_revision_ && after_play_ == after_play_projected_) return;
+  if (snapshot.revision == cloud_revision_ && after_play_ == after_play_projected_ && !cloud_dirty_) return;
+  cloud_dirty_ = false;
   cloud_revision_ = snapshot.revision;
   after_play_projected_ = after_play_;
   // Settle Play requests whose Cloud check has finished. Sync marks a game as
@@ -976,7 +1038,8 @@ void Controller::TickCloud() {
     if (action.kind == UninstallAction::Kind::kStop) StopUninstall(id, action.reason);
     else if (waiting && !uninstalls_.WaitingForCloud(id)) ++play_notes_revision_;
   };
-  const auto settle = [this, &settle_uninstall](GameId id, CloudStatus status) {
+  std::vector<std::pair<GameId, PlaySavesPrompt>> prompts;
+  const auto settle = [this, &settle_uninstall, &prompts](GameId id, CloudStatus status) {
     settle_uninstall(id, status);
     // A choice made after Play stopped for it: the note and the second-Play escape no longer apply.
     if ((status == CloudStatus::Synced || status == CloudStatus::UpToDate) && play_without_sync_.erase(id)) {
@@ -986,6 +1049,9 @@ void Controller::TickCloud() {
     const auto pending = sync_before_play_.find(id);
     if (pending == sync_before_play_.end() || !pending->second) return;
     if (status == CloudStatus::Checking || status == CloudStatus::Syncing) return;
+    // Its request still waits for the console to say the game is stopped: what is seen now is an older result.
+    if (std::any_of(cloud_held_.begin(), cloud_held_.end(), [id](const HeldCloudRequest& held) { return held.request.game_id == id; }))
+      return;
     sync_before_play_.erase(pending);
     ++play_notes_revision_;
     switch (status) {
@@ -996,14 +1062,21 @@ void Controller::TickCloud() {
         plays_ready_.push_back(id);
         break;
       case CloudStatus::Conflict:
-      case CloudStatus::NeedsAccount:
-        // Like Steam's "Play anyway": a second Play starts on this console's saves and changes nothing in the Cloud.
-        play_notes_[id] = "Choose which Cloud saves to keep, or press Play again to start without syncing.";
+        // As Steam asks at launch. "Play without syncing" starts on this console's saves and changes nothing in the Cloud.
+        play_notes_[id] = "Choose which saves to keep, then press Play.";
         play_without_sync_.insert(id);
+        prompts.emplace_back(id, PlaySavesPrompt::Conflict);
+        break;
+      case CloudStatus::NeedsAccount:
+        play_notes_[id] = "Cloud saves need an answer first. Choose in the dialog or in Saves, then press Play.";
+        play_without_sync_.insert(id);  // refused by the runtime while nobody is known to own the saves
+        prompts.emplace_back(id, PlaySavesPrompt::Account);
         break;
       default:
+        // No network, or Steam can't be reached: the game can be played, and its saves go up later.
         play_notes_[id] = "Cloud saves could not be checked. Press Play again to start without syncing.";
         play_without_sync_.insert(id);
+        prompts.emplace_back(id, PlaySavesPrompt::Unreachable);
         break;
     }
   };
@@ -1051,6 +1124,28 @@ void Controller::TickCloud() {
     live.downloads = report.downloads;
     live.uploads = report.uploads;
     live.after_play = after_play_.count(game.id) > 0;
+    live.emptied = report.emptied;
+    live.remote_device = report.remote_device;
+    live.owner_unknown = report.owner_unknown;
+    live.owner_offered = report.owner_offered;
+    for (const auto& version : report.versions)
+      live.versions.push_back({version.id, version.cloud, version.whole, version.kept, version.files, version.bytes,
+                               static_cast<std::int64_t>(version.latest), version.device});
+    // What a session or an install owes Steam Cloud: settled by any result but a failure, which is tried again later
+    // (and at the next start of Playden, by the check that runs then).
+    if (const auto owed = owed_sync_.find(game.id);
+        owed != owed_sync_.end() && owed->second.serial != 0 && report.serial > owed->second.serial) {
+      if (status == CloudStatus::Failed) {
+        owed->second.serial = 0;
+        static constexpr int kRetrySeconds[] = {30, 120, 300, 900};
+        owed->second.retry = std::chrono::steady_clock::now() +
+                             std::chrono::seconds(kRetrySeconds[std::min(owed->second.attempts, 3)]);
+        ++owed->second.attempts;
+      } else if (status != CloudStatus::Checking && status != CloudStatus::Syncing && status != CloudStatus::None) {
+        owed_sync_.erase(owed);
+      }
+    }
+    live.upload_pending = owed_sync_.count(game.id) > 0 || sync_after_session_.count(game.id) > 0;
     // A result the player asked for may open a dialog; one from a background check never does.
     const auto foreground = cloud_foreground_.find(game.id);
     live.background = foreground == cloud_foreground_.end();
@@ -1063,6 +1158,38 @@ void Controller::TickCloud() {
   }
   model_.UpdateCloud(games);
   for (const auto& [id, status] : answered) model_.NotifyCloudAnswered(id, status);
+  for (const auto& [id, prompt] : prompts) {
+    const auto found = std::find_if(snapshot.games.begin(), snapshot.games.end(),
+                                    [id = id](const steam::CloudGameView& game) { return game.id == id; });
+    const bool owner = found != snapshot.games.end() && found->report.owner_unknown;
+    model_.NotifyPlayNeedsSaves(id, owner ? PlaySavesPrompt::Owner : prompt,
+                                found == snapshot.games.end() ? std::string() : found->report.message);
+  }
+}
+void Controller::SetCloudOn(GameId id, bool on) {
+  if (saves_root_.empty() || !id.valid()) return;
+  const auto folder = std::filesystem::path(saves_root_) / ToKey(id);
+  std::error_code error;
+  if (on) {
+    std::filesystem::remove(folder / kCloudOffFile, error);
+    if (error) return;
+    cloud_off_.erase(id);
+    // Back on: what changed meanwhile syncs now, with the usual questions.
+    if (game_roots_.count(id)) sync_after_session_.insert(id);
+  } else {
+    std::filesystem::create_directories(folder, error);
+    std::FILE* file = std::fopen((folder / kCloudOffFile).c_str(), "wb");
+    if (!file) return;
+    std::fclose(file);
+    cloud_off_.insert(id);
+    sync_after_session_.erase(id);
+    sync_before_play_.erase(id);
+    owed_sync_.erase(id);
+    after_play_.erase(id);
+  }
+  cloud_dirty_ = true;
+  ++play_notes_revision_;
+  model_.UpdateCloudOff(cloud_off_);
 }
 void Controller::TickPublishers() {
   if (!runtime_) return;
@@ -1557,13 +1684,11 @@ void Controller::TickRuntime() {
       if (!it->second.seen_preparing && !unseen_too_long) { ++it; continue; }
       const auto* record = record_of(id);
       // Announced once the model has the game's new state (after the projection below).
-      if (it->second.seen_preparing && record && record->awaiting_registration) {
-        ready_notices_.push_back(id);
-        // The bottle is complete now and the game will first start from Home, maybe with Playden
-        // closed: bring its Cloud saves in while Playden is still open (#50). With automatic sync
-        // off, or for a store without Cloud saves, this does nothing (TickCloud drops it).
-        if (CloudCapable(id)) sync_after_session_.insert(id);
-      }
+      if (it->second.seen_preparing && record && record->awaiting_registration) ready_notices_.push_back(id);
+      // The bottle is complete now: an install brings its Cloud saves in straight away, while Playden is still
+      // open, also for a game that will first start from Home (#50). With automatic sync off, or for a store
+      // without Cloud saves, this does nothing (TickCloud drops it).
+      if (it->second.seen_preparing && record && record->failure.empty() && CloudCapable(id)) sync_after_session_.insert(id);
       it = ready_watch_.erase(it);
     }
     // Recreate bottle: once the title is removed, prepare the game again; it ends when that
@@ -1678,7 +1803,7 @@ void Controller::TickRuntime() {
     if (sync_before_play_.count(id)) continue;
     // Play checks Cloud saves first, as Steam does before a game starts; the
     // game starts once its saves are in step.
-    const bool cloud_known = CloudCapable(id) && game_roots_.count(id) && !saves_root_.empty() && model_.state().cloud_saves_auto;
+    const bool cloud_known = CloudOn(id) && game_roots_.count(id) && !saves_root_.empty() && model_.state().cloud_saves_auto;
     if (cloud_known && !play_without_sync_.erase(id)) {
       sync_before_play_[id] = false;
       play_notes_[id] = "Checking Cloud saves before starting…";
@@ -2169,7 +2294,7 @@ void Controller::BeginUninstall(GameId id, bool delete_saves) {
   if (!location && (gone_games_.count(id) || removal_left)) title_only_uninstalls_.insert(id);
   else title_only_uninstalls_.erase(id);
   // With automatic sync off, nothing moves to or from Steam Cloud unless the player syncs from Saves.
-  if (uninstalls_.Begin(id, delete_saves, CloudCapable(id) && game_roots_.count(id) && !saves_root_.empty() &&
+  if (uninstalls_.Begin(id, delete_saves, CloudOn(id) && game_roots_.count(id) && !saves_root_.empty() &&
                                               model_.state().cloud_saves_auto))
     ++play_notes_revision_;
 }
@@ -2265,6 +2390,11 @@ void Controller::TickUninstalls() {
         StopUninstall(id, action.reason);
         break;
       case UninstallAction::Kind::kFinished:
+        // Its saves were deleted with it: what the last sync knew goes too, so a later install downloads the Cloud
+        // saves instead of asking whether they were deleted on purpose.
+        if (action.delete_saves && cloud_ && !saves_root_.empty() && CloudCapable(id))
+          cloud_->ForgetBaseline({id, {}, saves_root_ + "/" + ToKey(id)});
+        owed_sync_.erase(id);
         title_only_uninstalls_.erase(id);
         model_.NotifyUninstallFinished(id);
         // The details of the installed game had its DLC for that install only (Steam: its version and language; GOG:
@@ -4056,6 +4186,10 @@ void Controller::Apply(const steam::SteamEvent& event) {
       model_.UpdateAccount(std::move(update));
       if(persistence_) persistence_->Activate(event.steam_id);
       if(runtime_) runtime_->SetSteamAccount(event.account_name, event.steam_id);
+      if (event.steam_id != 0 && event.steam_id != cloud_account_) {
+        cloud_account_ = event.steam_id;
+        cloud_account_changed_ = true;
+      }
       SetRedactedAccount({"steam", event.account_name, event.steam_id ? std::to_string(event.steam_id) : std::string()});
       if(library_) library_->Activate(event.steam_id,offline);
       // Steam downloads that waited for a sign-in start now, not after their wait (up to a minute).

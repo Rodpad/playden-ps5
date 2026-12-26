@@ -648,6 +648,16 @@ enum class CloudStatus { None, Checking, Syncing, Synced, UpToDate, Conflict, Ne
 struct SavesChoice {
     std::size_t downloads = 0, uploads = 0, local_deletes = 0, remote_deletes = 0;
 };
+// An older copy of a game's saves that can be put back.
+struct LiveSaveVersion {
+    std::string id;
+    bool cloud = false, whole = false;
+    std::int64_t kept = 0;
+    std::size_t files = 0;
+    std::uint64_t bytes = 0;
+    std::int64_t latest = 0;
+    std::string device;
+};
 struct LiveCloudGame {
     GameId game_id;
     CloudStatus status = CloudStatus::None;
@@ -671,7 +681,15 @@ struct LiveCloudGame {
     std::size_t downloads = 0, uploads = 0;          // what the transfer moves
     bool after_play = false;      // the game may be running: its saves sync once it stops
     bool background = false;      // the result of a check the player did not start: no dialogs
+    std::size_t emptied = 0;      // a conflict's files that are empty on one side and not on the other
+    std::string remote_device;    // what uploaded the newest Cloud save, when Steam says
+    bool owner_unknown = false;   // NeedsAccount: nothing says whose the saves on this console are
+    bool owner_offered = false;   // saves without an owner were put away here; this account hasn't said if they are its own
+    bool upload_pending = false;  // saves changed since the last sync and haven't reached Steam Cloud yet
+    std::vector<LiveSaveVersion> versions;  // newest first
 };
+// What Play needs from the player before the game starts with the right saves.
+enum class PlaySavesPrompt { Conflict, Owner, Account, Unreachable };
 // The words for a Cloud saves choice, shared by the Saves tab, its details page and the game page's dialog.
 // "Downloads 1 save", "Uploads 2, deletes 1 from Cloud"; empty when nothing is known or nothing happens.
 std::string SavesChoiceText(const SavesChoice& choice);
@@ -679,6 +697,8 @@ std::string SavesChoiceText(const SavesChoice& choice);
 bool SavesChoiceDeletes(const SavesChoice& choice);
 // Why a conflict needs a choice, in one or two sentences ("What's going on").
 std::string SavesConflictNote(const LiveCloudGame& cloud);
+// "Today 14:02 · this console's saves · 3 files, 1.2 MB": one older copy, as the restore list names it.
+std::string SaveVersionText(const LiveSaveVersion& version, std::int64_t now);
 inline constexpr const char* kSavesBackupNote = "Saves that get replaced or deleted are backed up first.";
 // The Saves tab's check or Sync all, projected from the cloud service.
 // A Steam friend, as the controller projects FriendsService's snapshot (no Steam backend types or credentials).
@@ -702,10 +722,14 @@ struct LiveSavesJob {
 // RemoveLocal deletes a game's saves on this console (backed up first); RemoveLeftover deletes an
 // uninstalled game's kept data with its sync state. QuickCheck, SyncAll and StopJob are the Saves
 // tab's (game_id 0).
-enum class CloudRequestKind { Sync, UseLocal, UseCloud, ConfirmAccount, RemoveLocal, RemoveLeftover, QuickCheck, SyncAll, StopJob };
+enum class CloudRequestKind { Sync, UseLocal, UseCloud, ConfirmAccount, RemoveLocal, RemoveLeftover, QuickCheck, SyncAll, StopJob,
+                              OwnerMine, OwnerNotMine, RestoreVersion, EnableCloud, DisableCloud };
 struct CloudRequest {
     CloudRequestKind kind = CloudRequestKind::Sync;
     GameId game_id;
+    bool then_play = false;      // asked from the dialog Play opened: the game starts once its saves are in step
+    std::string version;         // RestoreVersion: which older copy
+    bool cloud_version = false;  // RestoreVersion: Steam Cloud's copy, not this console's
 };
 enum class Compatibility { Untested, Works, Playable, Broken };
 enum class RowKind { Heading, Action, Toggle, Choice, Text, Game, Job, Volume, Profile, Status, Separator };
@@ -1085,6 +1109,7 @@ struct ModalEntry {
     std::string setting_id;  // Game settings picker: the catalogue setting being chosen
     std::string link;  // a web page the dialog shows as a QR code with its address (release notes)
     std::string link_caption;  // the line beside the code; empty: the release notes' wording
+    GameId launch_game;  // opened by Play: its choice starts this game afterwards
     GameId saves_game;  // the Cloud saves choice: draws this game's Steam Cloud / This console table above the buttons
 };
 
@@ -1199,6 +1224,7 @@ struct State {
     std::vector<Volume> volumes;
     std::string default_volume_id;  // live: where new installs go
     std::map<GameId, LiveCloudGame> cloud;  // live: Steam Cloud save state by game
+    std::set<GameId> cloud_off;  // live: games whose "Enable Cloud Saves" is off
     std::map<GameId, LiveRuntimeGame> runtime_games;  // live: per-game runtime state
     PreparationQueue preparation_queue;                 // live: games being prepared, waiting and done
     std::vector<EndedUninstall> ended_uninstalls;       // live: this session's, newest first; one stop per game
@@ -1506,6 +1532,10 @@ public:
     // Live mode: Steam Cloud save requests for the cloud service, and its state for display.
     [[nodiscard]] std::vector<CloudRequest> TakeCloudRequests();
     void UpdateCloud(const std::vector<LiveCloudGame>& games);
+    // The games whose "Enable Cloud Saves" is off.
+    void UpdateCloudOff(std::set<GameId> games);
+    // Play checked the game's saves and can't go on by itself: opens the dialog that asks, as Steam does at launch.
+    void NotifyPlayNeedsSaves(GameId id, PlaySavesPrompt prompt, const std::string& message);
     // Live mode: the Saves tab's running job, and the size of saves of games without Steam Cloud.
     void UpdateSavesJob(LiveSavesJob job);
     // Live mode, online-steam only: the Steam friends and whether the session that brings them is logged on.
@@ -2346,6 +2376,7 @@ private:
     std::vector<LiveCompletedPreparation> prepared_dismissed_;
     std::optional<GameId> prepare_next_asked_;
     std::vector<GameId> pending_runtime_play_requests_;
+    std::pair<std::string, bool> restore_version_;  // the older save chosen in the restore list: its id, and Cloud's or not
     std::map<GameId, std::string> pending_runtime_setup_programs_;
     std::map<GameId, playden::runtime::OnlineLaunch> pending_runtime_online_launches_;
     std::set<GameId> pending_runtime_untested_seen_;

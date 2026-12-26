@@ -5484,11 +5484,16 @@ void RuntimeHost::RunPlay(Composition& c, std::uint32_t app_id, const std::strin
       // A bottle opened over FTP is given its modes back before the settings below read it (#568): the
       // launch preflight heals it too, but only after them.
       if (idle) HealBottle(c, record->data_root, record->title_id, &*record);
+      // The saves the game is about to read are the signed-in account's, also when Cloud sync is off for it.
+      const std::string not_ours = idle ? ClaimAccountSaves(*record, false) : std::string();
       // A publisher game: the status its last session left first (an expired sign-in asks for a
       // new one), then its files, then the credential, the last of them.
       if (idle) ApplyPublisherStatus(c, *record, false, true);
       std::string settings;
-      if (!setup_program.empty()) {
+      if (!not_ours.empty()) {
+        settings = not_ours;
+        for_player = true;
+      } else if (!setup_program.empty()) {
         // Another program for one run: its profile is published now, so nothing of the game may be running.
         if (!idle) {
           auto busy = MaintenanceRefusal(c, *record);
@@ -8453,6 +8458,10 @@ std::string RuntimeHost::RunRemove(Composition& c, std::uint32_t app, bool delet
     }
     return {};
   };
+  // Before anything is removed: an uninstall that deletes saves deletes the signed-in account's, never ones whose owner
+  // Playden doesn't know.
+  if (!resuming && delete_saves && !moving)
+    if (auto refused = ClaimAccountSaves(record, true); !refused.empty()) return refused;
   if (!resuming) {
     const auto operation = config_.uuid();
     if (!operation) return "No secure random source for the removal.";
@@ -8508,6 +8517,9 @@ std::string RuntimeHost::RunRemove(Composition& c, std::uint32_t app, bool delet
     std::error_code error;
     struct stat info{};
     const bool present = lstat(bottle.c_str(), &info) == 0 && S_ISDIR(info.st_mode);
+    // Only the signed-in account's saves are deleted: another account's are put away first, and stay.
+    if (delete_saves && present)
+      if (const auto refused = ClaimAccountSaves(record, true); !refused.empty()) return fail("saves-owner", refused);
     if (delete_saves) {
       // Deleting a bottle takes a while: its progress is the entries removed of those counted.
       const std::uint64_t total = CountTreeNoFollow(kept.string()) + (present ? CountTreeNoFollow(bottle.string()) : 0);
@@ -8588,6 +8600,35 @@ std::string RuntimeHost::RunRemove(Composition& c, std::uint32_t app, bool delet
   Log("remove complete install=" + record.install_id + " title=" + record.title_id);
   c.retired_titles.insert(record.title_id);
   return {};
+}
+
+std::string RuntimeHost::ClaimAccountSaves(const rt::RuntimeInstall& record, bool deleting) {
+  const auto game = GameOf(record);
+  if (!config_.account_saves || !config_.account_key || config_.cloud_saves_root.empty() || game.store != Store::kSteam) return {};
+  std::uint64_t steam_id = 0;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    steam_id = steam_id_;
+  }
+  if (steam_id == 0) return {};  // nobody is signed in: the saves stay whose they are
+  rt::SaveSet set;
+  set.state_root = (HostPath(config_.cloud_saves_root) / ToKey(game)).string();
+  set.prefix_root = (HostPath(record.data_root) / "library/prefixes/game").string();
+  if (!record.install_path.empty()) set.game_root = HostPath(record.install_path).string();
+  const auto claim = config_.account_saves->Claim(set, config_.account_key(steam_id));
+  if (claim.switched) Log("account saves app=" + std::to_string(record.runtime_number) + " put in place for the signed-in account");
+  switch (claim.status) {
+    case rt::SaveClaim::kUnknown:
+      Log("account saves app=" + std::to_string(record.runtime_number) + " owner unknown");
+      return deleting ? "Playden doesn't know whose saves these are, so it won't delete them. Open Saves and choose this game "
+                        "to say whose they are, or uninstall and keep the saves."
+                      : "Playden doesn't know whose saves these are. Open Saves and choose this game to say whose they are, "
+                        "then press Play.";
+    case rt::SaveClaim::kFailed:
+      Log("account saves app=" + std::to_string(record.runtime_number) + " failed: " + claim.message);
+      return claim.message.empty() ? "This account's saves could not be put in place." : claim.message;
+    default: return {};
+  }
 }
 
 std::string RuntimeHost::RestoreKeptSaves(Composition& c, std::uint32_t app) {

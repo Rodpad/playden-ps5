@@ -526,6 +526,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<playden::steam::HttpClient> cloud_http;
     std::unique_ptr<playden::steam::SteamCloudRunner> cloud_runner;
     std::unique_ptr<playden::LocalSessionRepository> cloud_sessions;
+    std::unique_ptr<playden::runtime::AccountSaves> account_saves;
     std::unique_ptr<playden::steam::CloudService> cloud;
     std::unique_ptr<playden::steam::StoreDetailsService> store_details;  // declared first: the controller uses it
     std::unique_ptr<playden::stores::Registry> stores;  // declared first: the controller uses it
@@ -887,6 +888,9 @@ int main(int argc, char** argv) {
         });
         cloud_sessions = std::make_unique<playden::LocalSessionRepository>(options->data_directory.string(), playden::LocalSessionRepository::DiagnosticReport{}, session_vault.get());
         cloud = std::make_unique<playden::steam::CloudService>(*cloud_runner, *cloud_sessions);
+        account_saves = std::make_unique<playden::runtime::AccountSaves>(playden::steam::SteamCloudRunner::LooseFiles,
+            [log_directory](const std::string& line) { playden::app::AppendLogLine(log_directory, "cloud.log", line); });
+        cloud->SetAccountSaves(account_saves.get(), playden::steam::cloud::AccountKey);
         simulation.SetLogDirectory(options->data_directory / "logs");
         // Exported recipes beside the logs, never in them; older versions' exports in the logs folder move once.
         const auto exported_recipes = options->data_directory / playden::kExportedRecipesFolder;

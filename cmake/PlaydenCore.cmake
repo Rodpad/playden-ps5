@@ -54,7 +54,7 @@ target_compile_features(playden_steam_core PUBLIC cxx_std_17)
 if(PLAYDEN_PLATFORM_PS5)
     target_compile_definitions(playden_steam_core PRIVATE PLAYDEN_PLATFORM_PS5=1)
 endif()
-target_link_libraries(playden_steam_core PUBLIC playden_library playden_storage playden_steam_protocol Threads::Threads)
+target_link_libraries(playden_steam_core PUBLIC playden_library playden_storage playden_steam_protocol playden_account_saves Threads::Threads)
 
 add_library(playden_library_service STATIC
     "${CMAKE_SOURCE_DIR}/src/library/service.cpp"
@@ -123,6 +123,14 @@ add_library(playden_runtime_private_directories STATIC "${CMAKE_SOURCE_DIR}/src/
 target_include_directories(playden_runtime_private_directories PUBLIC "${CMAKE_SOURCE_DIR}/src")
 target_compile_features(playden_runtime_private_directories PUBLIC cxx_std_17)
 target_link_libraries(playden_runtime_private_directories PUBLIC playden_managed_directory)
+
+# Each store account's saves, kept apart (runtime/account_saves.h).
+add_library(playden_account_saves STATIC "${CMAKE_SOURCE_DIR}/src/runtime/account_saves.cpp")
+target_include_directories(playden_account_saves PUBLIC "${CMAKE_SOURCE_DIR}/src")
+target_compile_features(playden_account_saves PUBLIC cxx_std_17)
+if(PLAYDEN_PLATFORM_PS5)
+    target_compile_definitions(playden_account_saves PRIVATE PLAYDEN_PLATFORM_PS5=1)
+endif()
 
 add_library(playden_runtime_layout_migration STATIC "${CMAKE_SOURCE_DIR}/src/runtime/layout_migration.cpp")
 target_include_directories(playden_runtime_layout_migration PUBLIC "${CMAKE_SOURCE_DIR}/src")

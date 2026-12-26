@@ -84,6 +84,9 @@ std::string SavesConflictNote(const LiveCloudGame& cloud) {
                "If the game didn't show your progress, use the Cloud saves.";
     const auto saves = [](std::size_t count) { return std::to_string(count) + (count == 1 ? " save" : " saves"); };
     const auto was = [](std::size_t count) { return count == 1 ? " was" : " were"; };
+    if (cloud.emptied > 0)
+        return "A save is empty on one side and not on the other. An empty save is what a crash or a full drive leaves "
+               "behind, so Playden asks before it replaces the other one.";
     const std::size_t changed = cloud.changed_both, here = cloud.deleted_here, gone = cloud.deleted_in_cloud;
     const int reasons = (changed > 0) + (here > 0) + (gone > 0);
     if (!cloud.choices || reasons == 0)
@@ -821,6 +824,9 @@ SaveFacts save_facts(const LiveCloudGame* cloud, bool installed) {
     } else if (cloud && cloud->after_play) {
         facts = {"Will sync after play", "busy", "The game may be running"};
         facts.in_sync = true;
+    } else if (cloud && cloud->upload_pending && status == CloudStatus::Failed) {
+        facts = {"Upload pending", "attention", cloud->message + " Playden tries again by itself."};
+        facts.needs_you = true;
     } else {
         switch (status) {
         case CloudStatus::Synced:
@@ -850,7 +856,8 @@ SaveFacts save_facts(const LiveCloudGame* cloud, bool installed) {
             break;
         }
         case CloudStatus::NeedsAccount:
-            facts = {"Not in Cloud yet", "attention", "Saves here were never uploaded to this Steam account"};
+            if (cloud->owner_unknown) facts = {"Whose saves?", "attention", "Playden doesn't know which account these saves belong to"};
+            else facts = {"Not in Cloud yet", "attention", "Saves here were never uploaded to this Steam account"};
             facts.needs_you = true;
             break;
         case CloudStatus::Failed: facts = {"Couldn't sync", "problem", cloud->message}; facts.needs_you = true; break;
@@ -866,6 +873,17 @@ SaveFacts save_facts(const LiveCloudGame* cloud, bool installed) {
         if (cloud && cloud->queued) facts.busy = true;
     }
     if (!installed) facts.reason = facts.reason.empty() ? "Not installed" : "Not installed · " + facts.reason;
+    return facts;
+}
+
+// The same with the game's own switch: off, nothing moves and the row says so instead of asking for anything.
+SaveFacts save_facts(const State& state, GameId id, const LiveCloudGame* cloud, bool installed) {
+    auto facts = save_facts(cloud, installed);
+    if (!state.cloud_off.count(id) || facts.busy || facts.local_only) return facts;
+    facts.label = "Cloud saves off";
+    facts.tone = "quiet";
+    facts.reason = std::string(installed ? "" : "Not installed · ") + "Enable Cloud Saves is off for this game";
+    facts.needs_you = facts.in_sync = false;
     return facts;
 }
 
@@ -1000,6 +1018,8 @@ std::string action_label(const std::string& key) {
         {"cloud-sync", "Cloud saves"}, {"cloud-choose", "Cloud saves"}, {"cloud-use-cloud", "Use Cloud saves"},
         {"cloud-use-local", "Use console saves"}, {"cloud-confirm-account", "Use this account"},
         {"cloud-confirm-account-all", "Upload all"},
+        {"cloud-owner-mine", "They're mine"}, {"cloud-owner-other", "Someone else's"}, {"play-without-sync", "Play anyway"},
+        {"cloud-retry", "Try again"}, {"saves-version-confirm", "Restore"},
         {"saves-delete-confirm", "Delete saves"}, {"manage-saves", "Manage saves"}, {"saves-leftover-confirm", "Remove"}, {"saves-quit-anyway", "Play without syncing"},
         {"install-confirm", "Install"}, {"install-version", "Version"}, {"install-language", "Language"}, {"install-dlc", "DLC"}, {"install-dlc-all", "All DLC"}, {"install-dlc-done", "Done"}, {"manage-dlc", "Manage DLC…"}, {"change-language", "Language…"}, {"manage-dlc-apply", "Apply changes"}, {"workshop-items", "Workshop items…"}, {"workshop-apply", "Apply changes"}, {"workshop-retry", "Try again"}, {"heading-manage-dlc-installed", "Installed"}, {"heading-manage-dlc-other", "Not installed"}, {"heading-dlc-included", "Included"}, {"heading-dlc-optional", "Optional"}, {"update-confirm", "Download and install"}, {"storage-picker", "Change storage…"},
         {"value-edit", "Edit…"}, {"value-reset", "Reset to recipe"}, {"override-add", "Add an override…"},
@@ -4335,6 +4355,10 @@ void Simulation::UpdateCloud(const std::vector<LiveCloudGame>& games) {
         // conflict found again shows its new words when the view is rebuilt.
         if (!state_.navigation.modals.empty() && state_.navigation.modals.back().saves_game == game.game_id &&
             game.status != CloudStatus::Conflict && game.status != CloudStatus::Checking && game.status != CloudStatus::Syncing)
+            close_modal();
+        // So does the question Play asked, once the saves are in step.
+        else if (!state_.navigation.modals.empty() && state_.navigation.modals.back().launch_game == game.game_id &&
+                 (game.status == CloudStatus::Synced || game.status == CloudStatus::UpToDate))
             close_modal();
         // The game Play is waiting for speaks through its own dialog.
         if (before != game.status && game.game_id != quit_sync_game_) {
@@ -9159,6 +9183,13 @@ void Simulation::rebuild_view() {
                     if (SavesChoiceDeletes(outcome)) item.tone = "problem";
                 }
             }
+            // The older saves that can be put back: when each was kept, whose side it was and how much it holds.
+            if (modal.id == "saves-versions" && action_key.rfind("saves-version-", 0) == 0) {
+                const auto found = state_.cloud.find(state_.navigation.save_id);
+                const auto index = static_cast<std::size_t>(std::strtoul(action_key.c_str() + 14, nullptr, 10));
+                if (found != state_.cloud.end() && index < found->second.versions.size())
+                    item.title = SaveVersionText(found->second.versions[index], state_.clock_ticks);
+            }
             // Game actions: the row that takes the game off the console is set apart in red, below its divider.
             if (modal.id == "context" && (action_key == "uninstall" || action_key == "import-remove")) item.dangerous = true;
             if (action_key == "gog-stay" || action_key == "epic-stay") {
@@ -11326,6 +11357,12 @@ void Simulation::rebuild_view() {
                                                                               : "Synced";
                         if (cloud != state_.cloud.end()) saves.subtitle = cloud->second.message;
                         saves.enabled = !busy && !uninstalling;
+                        if (state_.cloud_off.count(game->id) && !busy) {
+                            saves.title = "Cloud saves";
+                            saves.action = "cloud-sync";
+                            saves.value = "Off";
+                            saves.subtitle = "Enable Cloud Saves is off for this game. Turn it on in Saves.";
+                        }
                     }
                     // A game that starts through its publisher needs the player's account there.
                     if (const auto* publisher = publisher_of(game->id)) {
@@ -11678,7 +11715,7 @@ void Simulation::rebuild_view() {
         std::array<std::size_t, kSavesFilters.size()> counts{};
         std::uint64_t total = 0;
         for (const auto id : all) {
-            const auto facts = save_facts(cloud_of(id), installed(id));
+            const auto facts = save_facts(state_, id, cloud_of(id), installed(id));
             ++counts[0];
             counts[1] += facts.needs_you;
             counts[2] += facts.in_sync;
@@ -11717,7 +11754,7 @@ void Simulation::rebuild_view() {
             const auto* game = find_game(state_, id);
             const auto* cloud = cloud_of(id);
             const bool here = installed(id);
-            const auto facts = save_facts(cloud, here);
+            const auto facts = save_facts(state_, id, cloud, here);
             std::string name = game ? game->title : std::string();
             if (name.empty())
                 for (const auto& kept : state_.kept_bottles) if (kept.game_id == id) name = kept_name(state_, kept);
@@ -11812,7 +11849,7 @@ void Simulation::rebuild_view() {
         view_.title = game ? game->title : kept ? kept_name(state_, *kept) : UnnamedGameTitle(id);
         const auto found = state_.cloud.find(id);
         const auto* cloud = found == state_.cloud.end() ? nullptr : &found->second;
-        const auto facts = save_facts(cloud, here);
+        const auto facts = save_facts(state_, id, cloud, here);
         view_.subtitle = facts.label;
         view_.tone = facts.tone;
         const auto status = cloud ? cloud->status : CloudStatus::None;
@@ -11834,12 +11871,27 @@ void Simulation::rebuild_view() {
             };
             choice("saves-use-cloud", "Use Cloud saves", cloud->use_cloud, cloud->remote_latest);
             choice("saves-use-local", "Use this console's", cloud->use_local, cloud->local_latest);
+        } else if (status == CloudStatus::NeedsAccount && cloud->owner_unknown) {
+            add("saves-owner-mine", "They're mine", "use and sync them");
+            add("saves-owner-other", "Someone else's", "put away for them");
         } else if (status == CloudStatus::NeedsAccount) {
             add("saves-confirm-account", "Use this account");
         } else if (status != CloudStatus::Unsupported) {
-            add("saves-sync", status == CloudStatus::Failed ? "Try again" : "Sync now",
-                status == CloudStatus::Waiting ? (here ? "downloads Cloud saves" : "into the kept data") : "");
+            const bool off = state_.cloud_off.count(id) > 0;
+            auto& sync = add("saves-sync", off ? "Check now" : status == CloudStatus::Failed ? "Try again" : "Sync now",
+                             off ? "nothing moves" : status == CloudStatus::Waiting ? (here ? "downloads Cloud saves" : "into the kept data") : "");
+            (void)sync;
         }
+        // Saves from before accounts were kept apart, put away when another account signed in.
+        if (cloud && cloud->owner_offered && status != CloudStatus::Conflict && !(status == CloudStatus::NeedsAccount)) {
+            add("saves-owner-mine", "Earlier saves are mine", "bring them back");
+            add("saves-owner-other", "Not mine", "leave them put away");
+        }
+        if (cloud && !cloud->versions.empty() && here)
+            add("saves-restore", "Restore an older save…", std::to_string(cloud->versions.size()) +
+                                                              (cloud->versions.size() == 1 ? " copy kept" : " copies kept"));
+        if (status != CloudStatus::Unsupported && Traits(id.store).cloud_saves)
+            add("saves-cloud-toggle", "Enable Cloud Saves", state_.cloud_off.count(id) ? "Off" : "On");
         if (!here && kept) {
             add("saves-leftover", "Remove leftover data…", format_bytes(kept->bytes) + " with saves").dangerous = true;
         } else if (here && status != CloudStatus::Unsupported && status != CloudStatus::None) {
@@ -13403,7 +13455,7 @@ std::vector<GameId> Simulation::save_games(bool filtered) const {
             const auto cloud = state_.cloud.find(id);
             const bool installed = std::any_of(state_.installations.begin(), state_.installations.end(),
                                                [id](const Installation& item) { return item.game_id == id; });
-            const auto facts = save_facts(cloud == state_.cloud.end() ? nullptr : &cloud->second, installed);
+            const auto facts = save_facts(state_, id, cloud == state_.cloud.end() ? nullptr : &cloud->second, installed);
             const int filter = state_.navigation.saves_filter;
             if ((filter == 1 && !facts.needs_you) || (filter == 2 && !facts.in_sync) || (filter == 3 && !facts.local_only) ||
                 (filter == 4 && installed))
@@ -13555,6 +13607,70 @@ void Simulation::settle_quit_sync(GameId id, std::optional<CloudStatus> status) 
         modal.title = "Cloud saves need a choice";
         modal.body = "Saves here and in Steam Cloud differ. Choose in Saves, or play now with this console's saves.";
     }
+}
+
+void Simulation::UpdateCloudOff(std::set<GameId> games) {
+    if (!live() || games == state_.cloud_off) return;
+    state_.cloud_off = std::move(games);
+    rebuild_view();
+}
+
+std::string SaveVersionText(const LiveSaveVersion& version, std::int64_t now) {
+    std::string text = (version.kept > 0 && now > 0 ? time_ago(now, version.kept) : std::string("Earlier")) + " · " +
+                       (version.cloud ? "Steam Cloud's saves" : "this console's saves") + " · " +
+                       std::to_string(version.files) + (version.files == 1 ? " file" : " files");
+    if (const auto size = format_bytes(version.bytes); !size.empty()) text += ", " + size;
+    if (version.cloud && !version.device.empty()) text += " · from " + version.device;
+    if (!version.whole) text += " · only the files that were replaced";
+    return text;
+}
+
+void Simulation::NotifyPlayNeedsSaves(GameId id, PlaySavesPrompt prompt, const std::string& message) {
+    if (!live()) return;
+    // Asked where the player pressed Play. Anywhere else (they moved on while the check ran) the game's page and Saves
+    // show the same choice, and nothing pops up over what they are doing now.
+    const auto shown = state_.navigation.detail_id.value_or(state_.navigation.selected_game_id);
+    if (!state_.navigation.modals.empty() || shown != id) {
+        rebuild_view();
+        return;
+    }
+    const auto* game = find_game(state_, id);
+    const std::string name = game ? game->title : std::string("This game");
+    const std::string account = state_.account().display_name.empty() ? std::string("this account") : state_.account().display_name;
+    ModalEntry ask{"confirmation", name + ": which saves?", state_.navigation.focus_key, {}, 0, false};
+    ask.launch_game = id;
+    const auto cloud = state_.cloud.find(id);
+    switch (prompt) {
+    case PlaySavesPrompt::Conflict:
+        ask.action_keys = {"cloud-use-cloud", "cloud-use-local", "play-without-sync", "cancel"};
+        // The table needs what each side holds; a state without it asks in words.
+        if (cloud != state_.cloud.end() && cloud->second.choices) ask.saves_game = id;
+        ask.body = (cloud != state_.cloud.end() ? SavesConflictNote(cloud->second) + " " : std::string()) + kSavesBackupNote +
+                   " Play anyway starts with this console's saves and changes nothing in Steam Cloud.";
+        break;
+    case PlaySavesPrompt::Owner:
+        ask.title = "Whose saves are these?";
+        ask.action_keys = {"cloud-owner-mine", "cloud-owner-other", "cancel"};
+        ask.body = "This console has saves for " + name + ", and Playden doesn't know which account they belong to. " +
+                   "Signed in now: " + account + ". Yours are used and synced with your Steam Cloud. Someone else's are put "
+                   "away for them, untouched, and you start with your own Cloud saves.";
+        break;
+    case PlaySavesPrompt::Account:
+        ask.title = "Upload these saves to " + account + "?";
+        ask.action_keys = {"cloud-confirm-account", "play-without-sync", "cancel"};
+        ask.body = "Playden has not synced " + name + " for this account on this console before. Confirm to upload the saves "
+                   "here to its Steam Cloud. Play anyway starts with them and uploads nothing.";
+        break;
+    case PlaySavesPrompt::Unreachable:
+        ask.title = "Steam Cloud can't be reached";
+        ask.action_keys = {"play-without-sync", "cloud-retry", "cancel"};
+        ask.body = (message.empty() ? std::string() : message + " ") + "You can play " + name +
+                   " with the saves on this console. Playden uploads them later, after checking that Steam Cloud has "
+                   "nothing newer; if it has, you choose which to keep.";
+        break;
+    }
+    open_modal(std::move(ask));
+    rebuild_view();
 }
 
 void Simulation::NotifyCloudAnswered(GameId id, CloudStatus status) {
@@ -14394,13 +14510,69 @@ void Simulation::activate() {
                            " before. Confirm to upload this console's saves to its Steam Cloud.";
             open_modal(std::move(confirm));
         }
-    } else if (live() && (action_name == "cloud-use-cloud" || action_name == "cloud-use-local" || action_name == "cloud-confirm-account")) {
+    } else if (live() && (action_name == "cloud-use-cloud" || action_name == "cloud-use-local" || action_name == "cloud-confirm-account" ||
+                          action_name == "cloud-owner-mine" || action_name == "cloud-owner-other" || action_name == "cloud-retry")) {
         const auto id = state_.navigation.detail_id.value_or(state_.navigation.selected_game_id);
         const auto kind = action_name == "cloud-use-cloud" ? CloudRequestKind::UseCloud
                           : action_name == "cloud-use-local" ? CloudRequestKind::UseLocal
-                                                             : CloudRequestKind::ConfirmAccount;
-        if (id.valid()) pending_cloud_requests_.push_back({kind, id});
+                          : action_name == "cloud-owner-mine" ? CloudRequestKind::OwnerMine
+                          : action_name == "cloud-owner-other" ? CloudRequestKind::OwnerNotMine
+                          : action_name == "cloud-retry" ? CloudRequestKind::Sync
+                                                         : CloudRequestKind::ConfirmAccount;
+        // Asked by Play: the game starts once the saves are in step.
+        const bool then_play = !state_.navigation.modals.empty() && state_.navigation.modals.back().launch_game == id;
+        if (id.valid()) pending_cloud_requests_.push_back({kind, id, then_play});
         close_modal();
+    } else if (live() && action_name == "play-without-sync") {
+        // Steam's "Play anyway": this console's saves, nothing changed in the Cloud. The choice stays open in Saves.
+        const auto id = state_.navigation.modals.empty() ? GameId{} : state_.navigation.modals.back().launch_game;
+        close_modal();
+        if (id.valid() && !update_locked(id)) pending_runtime_play_requests_.push_back(id);
+    } else if (live() && (action_name == "saves-owner-mine" || action_name == "saves-owner-other")) {
+        if (state_.navigation.save_id.valid())
+            pending_cloud_requests_.push_back({action_name == "saves-owner-mine" ? CloudRequestKind::OwnerMine
+                                                                                : CloudRequestKind::OwnerNotMine,
+                                               state_.navigation.save_id});
+    } else if (live() && action_name == "saves-cloud-toggle") {
+        const auto id = state_.navigation.save_id;
+        if (id.valid())
+            pending_cloud_requests_.push_back({state_.cloud_off.count(id) ? CloudRequestKind::EnableCloud
+                                                                          : CloudRequestKind::DisableCloud, id});
+    } else if (live() && action_name == "saves-restore") {
+        const auto cloud = state_.cloud.find(state_.navigation.save_id);
+        if (cloud != state_.cloud.end() && !cloud->second.versions.empty()) {
+            ModalEntry list{"saves-versions", "Restore an older save", state_.navigation.focus_key, {}, 0, false};
+            for (std::size_t index = 0; index < cloud->second.versions.size(); ++index)
+                list.action_keys.push_back("saves-version-" + std::to_string(index));
+            list.action_keys.push_back("cancel");
+            list.body = "Playden keeps the last few copies of this game's saves from before a sync, a delete or a restore "
+                        "replaced them. Restoring one keeps the saves here now as a new copy first.";
+            open_modal(std::move(list));
+        }
+    } else if (live() && action_name.rfind("saves-version-", 0) == 0 && action_name != "saves-version-confirm") {
+        const auto cloud = state_.cloud.find(state_.navigation.save_id);
+        const auto index = static_cast<std::size_t>(std::strtoul(action_name.c_str() + 14, nullptr, 10));
+        if (cloud != state_.cloud.end() && index < cloud->second.versions.size()) {
+            const auto& version = cloud->second.versions[index];
+            restore_version_ = {version.id, version.cloud};
+            ModalEntry confirm{"confirmation", "Restore this save?", action_name, {"saves-version-confirm", "cancel"}, 0, false};
+            confirm.body = SaveVersionText(version, state_.clock_ticks) + ". It replaces the saves on this console, which are "
+                           "kept as a new copy first, and at the next sync it is uploaded as the newest save. If Steam Cloud "
+                           "changed since the last sync, Playden asks which to keep instead." +
+                           (version.whole ? "" : " This copy holds only the files that were replaced then; the others stay as they are.");
+            open_modal(std::move(confirm));
+        }
+    } else if (live() && action_name == "saves-version-confirm") {
+        const auto id = state_.navigation.save_id;
+        state_.navigation.modals.clear();
+        state_.navigation.focus_key = "saves-restore";
+        if (id.valid() && !restore_version_.first.empty()) {
+            CloudRequest request{CloudRequestKind::RestoreVersion, id};
+            request.version = restore_version_.first;
+            request.cloud_version = restore_version_.second;
+            pending_cloud_requests_.push_back(std::move(request));
+        }
+        restore_version_ = {};
     } else if (live() && action_name == "runtime-check-again") {
         const auto id = state_.navigation.detail_id.value_or(state_.navigation.selected_game_id);
         close_modal();
@@ -14601,6 +14773,27 @@ void Simulation::activate() {
             if (action_name == "signout-confirm") {
                 title = "Sign out of Steam?";
                 body = "The saved sign-in, this account's library cache and its organization are removed from this console. Signing in again needs the Steam mobile app.";
+                // Saves that haven't reached Steam Cloud stay on this console, kept for this account, but nowhere else.
+                std::vector<std::string> unsynced;
+                for (const auto& [game_id, cloud] : state_.cloud) {
+                    const bool installed = std::any_of(state_.installations.begin(), state_.installations.end(),
+                                                       [id = game_id](const Installation& item) { return item.game_id == id; });
+                    if (!installed || state_.cloud_off.count(game_id)) continue;
+                    if (cloud.status == CloudStatus::Conflict || cloud.status == CloudStatus::NeedsAccount ||
+                        cloud.status == CloudStatus::Failed || cloud.upload_pending || cloud.after_play) {
+                        const auto* game = find_game(state_, game_id);
+                        unsynced.push_back(game ? game->title : UnnamedGameTitle(game_id));
+                    }
+                }
+                if (!unsynced.empty()) {
+                    title = "Sign out with saves not in Steam Cloud?";
+                    body = (unsynced.size() == 1 ? unsynced.front() + " has saves"
+                                                 : std::to_string(unsynced.size()) + " games (" + unsynced.front() + " and " +
+                                                       (unsynced.size() == 2 ? unsynced.back() : std::to_string(unsynced.size() - 1) + " more") +
+                                                       ") have saves") +
+                           " that haven't reached Steam Cloud. They stay on this console for this account and sync when it "
+                           "signs in again; open Saves to sync them first. " + body;
+                }
             } else if (action_name == "quit-confirm") {
                 title = "Quit Playden?";
                 body = "Your sign-in, library and settings are kept for next time.";

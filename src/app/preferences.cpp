@@ -13,6 +13,8 @@ namespace playden {
 namespace {
 
 constexpr char kPreferencesPath[] = "preferences.conf";
+// Present once automatic Cloud saves were turned on for this console (PreferencesStore::Load).
+constexpr char kCloudSavesOnPath[] = "cloud-saves-on.v1";
 constexpr char kDamagedPreferencesPath[] = "preferences.conf.damaged";
 
 std::string ToString(const Bytes& bytes) {
@@ -126,6 +128,20 @@ bool IsPrintableText(std::string_view text, std::size_t max_characters) {
 PreferencesStore::PreferencesStore(Storage& storage) : storage_(storage) {}
 
 PreferencesLoadResult PreferencesStore::Load() const {
+  auto result = LoadFile();
+  // Automatic Cloud saves are on unless the player turned them off in this version or a later one: the file beside the
+  // preferences says the switch was made. A file that can't be read keeps its own diagnostics and is not written over.
+  const bool usable = result.status == PreferencesLoadStatus::kLoaded || result.status == PreferencesLoadStatus::kDefaultMissing;
+  const auto marker = storage_.Read(kCloudSavesOnPath);
+  if (usable && !marker.ok() && marker.error() == StorageError::kNotFound) {
+    auto switched = result.preferences;
+    switched.cloud_saves_auto = true;
+    if (Save(switched).ok()) result.preferences.cloud_saves_auto = true;
+  }
+  return result;
+}
+
+PreferencesLoadResult PreferencesStore::LoadFile() const {
   const auto ready=storage_.EnsureRootDirectory();
   if(!ready.ok()) return {Preferences{},PreferencesLoadStatus::kDefaultReadError,"Preference storage is unavailable."};
   const auto read = storage_.Read(kPreferencesPath);
@@ -287,7 +303,14 @@ Result<void> PreferencesStore::Save(const Preferences& preferences) const {
                            "\nsteam_invisible=" + (preferences.steam_invisible ? "1" : "0") +
                            "\nsteam_online_notice=" + (preferences.steam_online_notice ? "1" : "0") +
                            (nightly ? "\nnightly_updates=1" : "") + "\n";
-  return storage_.WriteAtomic(kPreferencesPath, Bytes(text.begin(), text.end()));
+  const auto written = storage_.WriteAtomic(kPreferencesPath, Bytes(text.begin(), text.end()));
+  // What is saved from here on is the player's own choice.
+  const auto switched = storage_.Read(kCloudSavesOnPath);
+  if (written.ok() && !switched.ok() && switched.error() == StorageError::kNotFound) {
+    const std::string marker = "1\n";
+    (void)storage_.WriteAtomic(kCloudSavesOnPath, Bytes(marker.begin(), marker.end()));
+  }
+  return written;
 }
 
 }  // namespace playden

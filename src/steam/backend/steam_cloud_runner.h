@@ -21,6 +21,11 @@ class SteamCloudRunner final : public CloudRunner {
   std::vector<CloudDrift> QuickCheck(const StoredSession& session, const std::vector<CloudLocation>& locations,
                                      const std::atomic<bool>& cancel) override;
   bool RemoveLocal(const CloudLocation& location, std::string* message) override;
+  std::vector<CloudVersion> Versions(const std::string& state_root) override;
+  bool RestoreVersion(const CloudLocation& location, const std::string& id, bool cloud, std::string* message) override;
+  // For runtime::AccountSaves: the Cloud saves a game keeps outside the folders that are swapped whole.
+  static std::optional<std::vector<runtime::AccountSaves::LooseFile>> LooseFiles(const runtime::SaveSet& set,
+                                                                                 const std::string& index_folder);
   void SetProgress(std::function<void(std::uint64_t done, std::uint64_t total)> progress) override { progress_ = std::move(progress); }
 
   // Optional sanitized log: the Steam app ID, what happened, and a short user-facing message.

@@ -40,7 +40,8 @@ constexpr const char* kBaselineFile = "cloud-baseline.txt";
 constexpr const char* kIndexFile = "cloud-index.txt";
 constexpr const char* kClientIdFile = "cloud-client-id.txt";
 constexpr const char* kBackupFolder = "backup";
-constexpr std::size_t kKeptBackups = 5;
+constexpr const char* kVersionFile = "version.txt";    // in each backup folder: what it holds
+constexpr const char* kRestoredFile = "cloud-restored.txt";  // an older copy was put back since the last sync
 
 std::string Hex(const std::uint8_t* data, std::size_t size) {
   static const char digits[] = "0123456789abcdef";
@@ -395,9 +396,8 @@ std::optional<std::string> TransferUrl(bool https, const std::string& host, cons
   return std::string(https ? "https://" : "http://") + host + path;
 }
 
-void PruneBackups(const std::string& state_root) {
+std::vector<std::string> FolderNames(const std::string& folder) {
   std::vector<std::string> names;
-  const auto folder = state_root + "/" + kBackupFolder;
   if (DIR* directory = opendir(folder.c_str())) {
     while (dirent* entry = readdir(directory)) {
       const std::string name = entry->d_name;
@@ -406,30 +406,34 @@ void PruneBackups(const std::string& state_root) {
     closedir(directory);
   }
   std::sort(names.begin(), names.end());
-  while (names.size() > kKeptBackups) {
-    // Backups are only ever Playden's copies; remove the oldest folder tree.
-    std::vector<std::string> files;
-    GameSaveLocation backup;
-    backup.game_root = folder + "/" + names.front();
-    Enumerate(backup, SaveRoot::kGame, "", true, 0, &files);
-    for (const auto& file : files) std::remove((folder + "/" + names.front() + "/" + file).c_str());
-    std::vector<std::string> stack = {folder + "/" + names.front()};
-    // Remove now-empty folders deepest first.
-    std::vector<std::string> directories;
-    while (!stack.empty()) {
-      const auto current = stack.back();
-      stack.pop_back();
-      directories.push_back(current);
-      if (DIR* directory = opendir(current.c_str())) {
-        while (dirent* entry = readdir(directory)) {
-          const std::string name = entry->d_name;
-          if (name != "." && name != ".." && IsDirectory(current + "/" + name)) stack.push_back(current + "/" + name);
-        }
-        closedir(directory);
-      }
-    }
-    for (auto it = directories.rbegin(); it != directories.rend(); ++it) rmdir(it->c_str());
-    names.erase(names.begin());
+  return names;
+}
+
+// Backups are only ever Playden's copies.
+void RemoveBackup(const std::string& path, int depth = 0) {
+  struct stat info {};
+  if (depth > 32 || lstat(path.c_str(), &info) != 0) return;
+  if (!S_ISDIR(info.st_mode)) {
+    std::remove(path.c_str());
+    return;
+  }
+  for (const auto& name : FolderNames(path)) RemoveBackup(path + "/" + name, depth + 1);
+  rmdir(path.c_str());
+}
+
+// Keeps the newest kKeptVersions copies of each side. A sync that touched both sides has both in one folder.
+void PruneBackups(const std::string& state_root) {
+  const auto folder = state_root + "/" + kBackupFolder;
+  auto names = FolderNames(folder);
+  std::size_t local = 0, cloud = 0;
+  for (auto name = names.rbegin(); name != names.rend(); ++name) {
+    const auto path = folder + "/" + *name;
+    const bool has_cloud = IsDirectory(path + "/cloud") || IsDirectory(path + "/cloud-damaged");
+    const bool has_local = IsDirectory(path + "/game") || IsDirectory(path + "/prefix");
+    const bool keep = (has_local && local < kKeptVersions) || (has_cloud && cloud < kKeptVersions);
+    if (has_local) ++local;
+    if (has_cloud) ++cloud;
+    if (!keep) RemoveBackup(path);
   }
 }
 
@@ -567,6 +571,43 @@ std::vector<LocalSavePath> Paths(const LocalFiles& files) {
   return out;
 }
 
+// Where a save is inside a backup: "game/..." or "prefix/...".
+std::string BackupPath(const LocalSavePath& local) {
+  return std::string(local.root == SaveRoot::kGame ? "game/" : "prefix/") + local.path;
+}
+
+// version.txt: "local" or "cloud", then whole, files, bytes, newest change and the device, tab-separated.
+bool RecordVersion(const std::string& folder, const std::vector<SaveVersion>& versions) {
+  std::string text = "version=1\n";
+  for (const auto& version : versions)
+    text += std::string(version.cloud ? "cloud" : "local") + "\t" + (version.whole ? "1" : "0") + "\t" +
+            std::to_string(version.files) + "\t" + std::to_string(version.bytes) + "\t" + std::to_string(version.latest) + "\t" +
+            version.device + "\n";
+  return WriteFileAtomic(folder + "/" + kVersionFile, std::vector<std::uint8_t>(text.begin(), text.end()));
+}
+
+// Keeps the save files here now as a whole version.
+bool KeepFiles(const GameSaveLocation& location, const LocalFiles& files, const std::string& folder) {
+  SaveVersion version;
+  version.whole = true;
+  for (const auto& [key, entry] : files) {
+    if (!CopyFileAtomic(Absolute(location, entry.first), folder + "/" + BackupPath(entry.first), {})) return false;
+    ++version.files;
+    version.bytes += entry.second.size;
+    version.latest = std::max(version.latest, static_cast<std::uint64_t>(std::max<std::int64_t>(entry.second.time, 0)));
+  }
+  return files.empty() || RecordVersion(folder, {version});
+}
+
+// The change number of the last sync when an older copy was put back since; nothing otherwise.
+std::optional<std::uint64_t> RestoredSince(const std::string& state_root) {
+  const auto data = ReadFile(state_root + "/" + kRestoredFile, 256);
+  if (!data) return std::nullopt;
+  const std::string text(data->begin(), data->end());
+  if (text.rfind("version=1\nchange=", 0) != 0) return std::nullopt;
+  return std::strtoull(text.c_str() + 17, nullptr, 10);
+}
+
 }  // namespace
 
 Action ResolvedAction(const Decision& decision, Resolution resolution) {
@@ -642,6 +683,11 @@ CloudSync::CloudSync(CmClient& cm, HttpClient& http) {
 
 CloudSync::CloudSync(CloudHooks hooks) : hooks_(std::move(hooks)) {}
 
+std::int64_t CloudSync::Now() const {
+  if (hooks_.now) return hooks_.now();
+  return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
 #define PLAYDEN_CLOUD_TRACE(step) \
   do { if (hooks_.trace) hooks_.trace(step); } while (false)
 
@@ -700,7 +746,8 @@ CloudPlan CloudSync::Check(const StoredSession& session, const GameSaveLocation&
   auto baseline = LoadBaseline(location.state_root);
   const bool trusted = baseline.loaded && baseline.account_key == plan.account_key;
   if (!trusted) baseline.files.clear();
-  plan.requires_account_confirmation = !trusted;
+  plan.requires_account_confirmation = !trusted && !location.owned;
+  const auto restored = trusted ? RestoredSince(location.state_root) : std::nullopt;
   // The account's Steam storage moved since the files were in step (the game was switched to or from Steam features =
   // Online): what the last sync knew is about the other folder, so its files sync as on a first sync here. Without this
   // the Cloud copies would look deleted here, and Playden would offer to delete them (#1435).
@@ -716,6 +763,7 @@ CloudPlan CloudSync::Check(const StoredSession& session, const GameSaveLocation&
   // Every slot either side knows about, keyed by local identity.
   std::map<std::string, Decision> slots;
   std::set<std::string> unmapped_remote;
+  std::uint64_t newest_remote = 0;
   std::set<std::string> too_large, unreadable;  // files no transfer may touch, on either side
   for (const auto& file : remote->files) {
     std::string error;
@@ -739,6 +787,10 @@ CloudPlan CloudSync::Check(const StoredSession& session, const GameSaveLocation&
     }
     if (file.state == RemoteState::kPresent) {
       slot.remote_fact = {true, file.sha1, file.raw_size, file.time_stamp};
+      if (file.time_stamp >= newest_remote) {
+        newest_remote = file.time_stamp;
+        plan.remote_device = file.machine;
+      }
       if (file.reupload_requested) slot.action = Action::kUpload;  // provisional; settled below
     } else if (file.state == RemoteState::kForgotten) {
       slot.action = Action::kUnavailable;
@@ -819,12 +871,36 @@ CloudPlan CloudSync::Check(const StoredSession& session, const GameSaveLocation&
       // one this is the first sync and nothing is known.
       slot.reason = base || trusted ? ConflictReason::kChangedBoth : ConflictReason::kNone;
     }
+    // An empty file is what a crash or a full drive leaves of a save: it never replaces data by itself.
+    if (slot.action == Action::kUpload && local.size == 0 && cloud.size > 0) {
+      slot.action = Action::kConflict;
+      slot.reason = ConflictReason::kEmptyHere;
+    } else if (slot.action == Action::kDownload && local.size > 0 && cloud.size == 0) {
+      slot.action = Action::kConflict;
+      slot.reason = ConflictReason::kEmptyInCloud;
+    }
     plan.decisions.push_back(slot);
+  }
+  // The player put an older copy back: it is what they want now, also where it lacks a file or an older file looks
+  // unchanged. With Cloud as the last sync left it, it goes up without a question; if Cloud moved on, all of it is one
+  // choice.
+  if (restored) {
+    const bool cloud_moved = *restored != plan.change_number;
+    for (auto& decision : plan.decisions) {
+      if (decision.action == Action::kUnchanged || decision.action == Action::kUnavailable) continue;
+      if (cloud_moved) {
+        decision.action = Action::kConflict;
+        decision.reason = ConflictReason::kChangedBoth;
+      } else {
+        decision.action = decision.local_fact.present ? Action::kUpload : Action::kDeleteRemote;
+        decision.reason = ConflictReason::kNone;
+      }
+    }
   }
   // The first time this console would replace Cloud saves, it asks: right after Cloud saves were
   // downloaded, a game that did not find them writes fresh ones, which would otherwise go up over
   // the account's progress (#69). Every upload of that sync becomes part of the one choice.
-  if (!baseline.uploaded) {
+  if (!baseline.uploaded && !restored) {
     bool replaces = false;
     for (const auto& decision : plan.decisions)
       if (decision.action == Action::kUpload && decision.remote_fact.present && !SameContent(decision.local_fact, decision.remote_fact))
@@ -835,11 +911,13 @@ CloudPlan CloudSync::Check(const StoredSession& session, const GameSaveLocation&
         if (decision.action == Action::kUpload) decision.action = Action::kConflict;
     }
   }
+  bool empty_here = false;
   for (const auto& decision : plan.decisions) {
     if (decision.action == Action::kUnavailable) continue;
     switch (decision.action) {
       case Action::kDownload: ++plan.downloads; break;
       case Action::kUpload: ++plan.uploads; break;
+      case Action::kDeleteRemote: ++plan.remote_deletes; break;
       case Action::kConflict: ++plan.conflicts; break;
       default: break;
     }
@@ -847,6 +925,8 @@ CloudPlan CloudSync::Check(const StoredSession& session, const GameSaveLocation&
       if (decision.reason == ConflictReason::kChangedBoth) ++plan.changed_both;
       if (decision.reason == ConflictReason::kDeletedHere) ++plan.deleted_here;
       if (decision.reason == ConflictReason::kDeletedInCloud) ++plan.deleted_in_cloud;
+      if (decision.reason == ConflictReason::kEmptyHere || decision.reason == ConflictReason::kEmptyInCloud) ++plan.emptied;
+      empty_here = empty_here || decision.reason == ConflictReason::kEmptyHere;
     }
     for (const auto resolution : {Resolution::kUseLocal, Resolution::kUseCloud}) {
       auto& outcome = resolution == Resolution::kUseLocal ? plan.use_local : plan.use_cloud;
@@ -874,15 +954,18 @@ CloudPlan CloudSync::Check(const StoredSession& session, const GameSaveLocation&
     // Deleted on one side only says so (#1103); anything else is a change on both sides.
     const bool only_here = plan.changed_both == 0 && plan.deleted_here > 0 && plan.deleted_in_cloud == 0;
     const bool only_cloud = plan.changed_both == 0 && plan.deleted_in_cloud > 0 && plan.deleted_here == 0;
-    plan.message = plan.first_overwrite
+    plan.message = plan.emptied > 0 && empty_here
+                       ? "A save here is empty, and Steam Cloud's copy isn't. Choose which to keep."
+                   : plan.emptied > 0 ? "A save in Steam Cloud is empty, and the one here isn't. Choose which to keep."
+                   : plan.first_overwrite
                        ? "Saves here would replace the ones in Steam Cloud, and this console hasn't uploaded any for this game before. Choose which to keep."
                    : only_here  ? "Saves were deleted here since the last sync; Steam Cloud still has them. Choose which to keep."
                    : only_cloud ? "Saves were deleted from Steam Cloud since the last sync; this console still has them. Choose which to keep."
                                 : "Saves here and in Steam Cloud both changed. Choose which to keep.";
-  } else if (plan.uploads > 0 && plan.requires_account_confirmation) {
+  } else if (plan.uploads + plan.remote_deletes > 0 && plan.requires_account_confirmation) {
     plan.status = PlanStatus::kNeedsAccount;
     plan.message = "Confirm this Steam account before Playden changes its Cloud saves.";
-  } else if (plan.downloads > 0 || plan.uploads > 0) {
+  } else if (plan.downloads > 0 || plan.uploads > 0 || plan.remote_deletes > 0) {
     plan.status = PlanStatus::kReady;
     plan.message = plan.downloads > 0 && plan.uploads > 0
                        ? Plural(plan.downloads, "save to download", "saves to download") + ", " +
@@ -919,6 +1002,7 @@ CloudPlan CloudSync::Check(const StoredSession& session, const GameSaveLocation&
   // asking. An empty agreement only refreshes a baseline this account already has.
   if (plan.status == PlanStatus::kUpToDate && (trusted || !agreed.empty()))
     SaveBaseline(location.state_root, plan.account_key, plan.change_number, agreed, trusted && baseline.uploaded, steam_user);
+  if (plan.status == PlanStatus::kUpToDate && restored) std::remove((location.state_root + "/" + kRestoredFile).c_str());
   return plan;
 }
 
@@ -988,17 +1072,33 @@ CloudOutcome CloudSync::Apply(const StoredSession& session, const GameSaveLocati
     return fail("Confirm this Steam account before Playden changes its Cloud saves.");
 
   const auto backup_root = location.state_root + "/" + kBackupFolder + "/" +
-                           std::to_string(hooks_.now ? hooks_.now() : std::chrono::duration_cast<std::chrono::seconds>(
-                                              std::chrono::system_clock::now().time_since_epoch()).count());
+                           std::to_string(Now());
   bool backed_up = false;
-  const auto backup = [&](const Decision& decision) {
-    const auto source = Absolute(location, decision.local);
-    struct stat info {};
-    if (stat(source.c_str(), &info) != 0 && (errno == ENOENT || errno == ENOTDIR)) return true;  // nothing there to keep
+  std::vector<SaveVersion> versions;
+  // The saves as a player would want them back are all of them, not only the ones that change now. Files this sync can't
+  // read, and more than a copy should take, leave a version that says it isn't whole.
+  const bool readable = std::none_of(plan.decisions.begin(), plan.decisions.end(),
+                                     [](const Decision& decision) { return decision.action == Action::kUnavailable; });
+  // Copies what this console holds before the first of it is replaced or removed. False stops the sync: a save it was for
+  // would be gone.
+  const auto keep_local = [&] {
+    SaveVersion version;
+    version.whole = readable && plan.local_bytes <= kMaxWholeVersionBytes;
+    std::set<std::string> going;
+    for (const auto* list : {&downloads, &local_deletes})
+      for (const auto& decision : *list)
+        if (decision.local_fact.present) going.insert(decision.local.key());
+    if (going.empty()) return true;
     backed_up = true;
-    // A copy that can't be made stops the sync: the save it is for would be gone.
-    return CopyFileAtomic(source, backup_root + "/" + (decision.local.root == SaveRoot::kGame ? "game/" : "prefix/") +
-                                      decision.local.path, tick);
+    for (const auto& decision : plan.decisions) {
+      if (!decision.local_fact.present || (!version.whole && !going.count(decision.local.key()))) continue;
+      if (!CopyFileAtomic(Absolute(location, decision.local), backup_root + "/" + BackupPath(decision.local), tick)) return false;
+      ++version.files;
+      version.bytes += decision.local_fact.size;
+      version.latest = std::max(version.latest, decision.local_fact.time);
+    }
+    versions.push_back(std::move(version));
+    return RecordVersion(backup_root, versions);
   };
 
   std::string failure;
@@ -1173,9 +1273,7 @@ CloudOutcome CloudSync::Apply(const StoredSession& session, const GameSaveLocati
       return true;
     };
 
-    const auto side = [](const Decision& decision) {
-      return std::string(decision.local.root == SaveRoot::kGame ? "game/" : "prefix/") + decision.local.path;
-    };
+    const auto side = [](const Decision& decision) { return BackupPath(decision.local); };
     // A file here must still be what the check saw (or still missing) when a transfer reads, replaces or removes it.
     constexpr const char* kLocalChanged = "A local save changed since the check. Check again.";
     const auto unchanged = [&](const Decision& decision) {
@@ -1189,10 +1287,12 @@ CloudOutcome CloudSync::Apply(const StoredSession& session, const GameSaveLocati
       detail = "file=" + decision.remote_name + " not what the check saw";
       return CmError::kRejected;
     };
-    for (const auto& decision : downloads) {
-      const auto target = Absolute(location, decision.local);
-      StagedFile fetched, damaged;
-      if (!fetch(decision, target, &fetched, &damaged, true)) {
+    // Every download first: a connection lost half way leaves the saves here as they were, not a mix of old and new.
+    std::vector<StagedFile> fetched(downloads.size());
+    for (std::size_t index = 0; index < downloads.size(); ++index) {
+      const auto& decision = downloads[index];
+      StagedFile damaged;
+      if (!fetch(decision, Absolute(location, decision.local), &fetched[index], &damaged, true)) {
         // Kept so it can be compared with the save it should have been (#50): one copy per file, outside the
         // backups, so failed downloads never push real backups out.
         if (!damaged.path.empty())
@@ -1200,23 +1300,43 @@ CloudOutcome CloudSync::Apply(const StoredSession& session, const GameSaveLocati
                         ? " (copy kept in cloud-damaged)" : " (no copy kept)";
         return CmError::kProtocol;
       }
-      if (!unchanged(decision)) return refuse_changed(decision);
-      if (!backup(decision) || !fetched.MoveTo(target)) {
+      count_bytes(decision.remote_fact.size);
+    }
+    for (const auto* list : {&downloads, &local_deletes})
+      for (const auto& decision : *list)
+        if (!unchanged(decision)) return refuse_changed(decision);
+    if (!keep_local()) {
+      const int error = errno;
+      failure = storage_failure("The saves here could not be backed up, so none were replaced.");
+      detail = "local backup failed errno=" + std::to_string(error);
+      return CmError::kProtocol;
+    }
+    // Puts back what this sync replaced so far, when a later file can't be put in place.
+    const auto undo = [&](std::size_t replaced) {
+      bool whole = true;
+      for (std::size_t index = 0; index < replaced; ++index) {
+        const auto& decision = downloads[index];
+        const auto target = Absolute(location, decision.local);
+        whole = (decision.local_fact.present ? CopyFileAtomic(backup_root + "/" + side(decision), target, {})
+                                             : std::remove(target.c_str()) == 0) && whole;
+      }
+      outcome.downloaded = 0;
+      detail += whole ? " (saves put back)" : " (saves NOT all put back; see backup)";
+    };
+    for (std::size_t index = 0; index < downloads.size(); ++index) {
+      const auto& decision = downloads[index];
+      const auto target = Absolute(location, decision.local);
+      if (!fetched[index].MoveTo(target)) {
         const int error = errno;
         failure = storage_failure("A Cloud save could not be written on this device.");
         detail = "file=" + decision.remote_name + " write failed errno=" + std::to_string(error);
+        undo(index);
         return CmError::kProtocol;
       }
       SetModified(target, decision.remote_fact.time);
       ++outcome.downloaded;
-      count_bytes(decision.remote_fact.size);
     }
     for (const auto& decision : local_deletes) {
-      if (!unchanged(decision)) return refuse_changed(decision);
-      if (!backup(decision)) {
-        failure = storage_failure("A local save could not be backed up.");
-        return CmError::kProtocol;
-      }
       if (std::remove(Absolute(location, decision.local).c_str()) != 0 && errno != ENOENT) {
         const int error = errno;
         failure = "A local save could not be removed.";
@@ -1234,6 +1354,9 @@ CloudOutcome CloudSync::Apply(const StoredSession& session, const GameSaveLocati
       // Keep the Cloud copies this upload replaces or removes, next to the local backups. A copy Steam serves
       // damaged (not the size and SHA-1 it lists) is kept as it arrived, under cloud-damaged/, and the upload goes
       // on, which replaces it. Stopping there would block every later upload of this game (#50).
+      SaveVersion cloud_version;
+      cloud_version.cloud = true;
+      cloud_version.device = plan.remote_device;
       for (const auto* list : {&uploads, &remote_deletes})
         for (const auto& decision : *list) {
           if (!decision.remote_fact.present) continue;
@@ -1260,7 +1383,28 @@ CloudOutcome CloudSync::Apply(const StoredSession& session, const GameSaveLocati
             failure = "Playden could not keep a copy of the Cloud saves it would replace.";
             return CmError::kProtocol;
           }
+          ++cloud_version.files;
+          cloud_version.bytes += decision.remote_fact.size;
+          cloud_version.latest = std::max(cloud_version.latest, decision.remote_fact.time);
         }
+      // The rest of what Cloud holds is here too, the same byte for byte: with it the version is whole.
+      cloud_version.whole = cloud_version.files > 0 && damaged_copies.empty() && readable && plan.remote_bytes <= kMaxWholeVersionBytes;
+      if (cloud_version.whole)
+        for (const auto& decision : plan.decisions) {
+          const auto action = ResolvedAction(decision, resolution);
+          if (!decision.remote_fact.present || action == Action::kUpload || action == Action::kDeleteRemote) continue;
+          if (!CopyFileAtomic(Absolute(location, decision.local), backup_root + "/cloud/" + side(decision), tick)) {
+            failure = "Playden could not keep a copy of the Cloud saves it would replace.";
+            return CmError::kProtocol;
+          }
+          ++cloud_version.files;
+          cloud_version.bytes += decision.remote_fact.size;
+          cloud_version.latest = std::max(cloud_version.latest, decision.remote_fact.time);
+        }
+      if (cloud_version.files > 0) {
+        versions.push_back(cloud_version);
+        RecordVersion(backup_root, versions);
+      }
       PLAYDEN_CLOUD_TRACE("upload-batch");
       std::vector<std::string> upload_names, delete_names;
       for (const auto& decision : uploads) upload_names.push_back(decision.remote_name);
@@ -1443,6 +1587,7 @@ CloudOutcome CloudSync::Apply(const StoredSession& session, const GameSaveLocati
   const bool uploaded_before = before.loaded && before.account_key == plan.account_key && before.uploaded;
   SaveBaseline(location.state_root, plan.account_key, final_list->change_number, agreed,
                uploaded_before || outcome.uploaded > 0 || outcome.removed_remote > 0, SteamUserFolder(location));
+  std::remove((location.state_root + "/" + kRestoredFile).c_str());  // what was put back is what both sides hold now
   // What each side holds now, for the game's Saves page.
   for (const auto& file : final_list->files) {
     if (file.state != RemoteState::kPresent || !by_name.count(Lower(file.name))) continue;
@@ -1532,15 +1677,10 @@ bool CloudSync::RemoveLocal(const GameSaveLocation& location, std::string* messa
   const SavePaths paths(SaveMapping{index.rules, {}});
   const auto files = ScanLocal(location, paths, Paths(index.files));
   const auto backup_root = location.state_root + "/" + kBackupFolder + "/" +
-                           std::to_string(hooks_.now ? hooks_.now() : std::chrono::duration_cast<std::chrono::seconds>(
-                                              std::chrono::system_clock::now().time_since_epoch()).count());
-  for (const auto& [key, entry] : files) {
-    const auto source = Absolute(location, entry.first);
-    if (!CopyFileAtomic(source, backup_root + "/" + (entry.first.root == SaveRoot::kGame ? "game/" : "prefix/") +
-                                    entry.first.path, {})) {
-      *message = "A save could not be backed up, so nothing was deleted.";
-      return false;
-    }
+                           std::to_string(Now());
+  if (!KeepFiles(location, files, backup_root)) {
+    *message = "A save could not be backed up, so nothing was deleted.";
+    return false;
   }
   std::size_t removed = 0;
   for (const auto& [key, entry] : files)
@@ -1548,6 +1688,133 @@ bool CloudSync::RemoveLocal(const GameSaveLocation& location, std::string* messa
   if (!files.empty()) PruneBackups(location.state_root);
   *message = removed == 0 ? "No saves to delete on this console." : Plural(removed, "save deleted", "saves deleted");
   return removed == files.size();
+}
+
+std::optional<std::vector<LocalSavePath>> CloudSync::IndexedFiles(const GameSaveLocation& location,
+                                                                  const std::string& index_folder) {
+  const auto index = LoadIndex(index_folder.empty() ? location.state_root : index_folder);
+  if (!index.loaded) return std::nullopt;
+  return Paths(ScanLocal(location, SavePaths(SaveMapping{index.rules, {}}), Paths(index.files)));
+}
+
+std::vector<SaveVersion> CloudSync::Versions(const std::string& state_root) {
+  std::vector<SaveVersion> versions;
+  const auto folder = state_root + "/" + kBackupFolder;
+  auto names = FolderNames(folder);
+  std::reverse(names.begin(), names.end());
+  for (const auto& name : names) {
+    if (name.empty() || name.size() > 19 || name.find_first_not_of("0123456789") != std::string::npos) continue;
+    const auto path = folder + "/" + name;
+    std::map<bool, SaveVersion> recorded;
+    if (const auto data = ReadFile(path + "/" + kVersionFile, 64 * 1024)) {
+      const std::string text(data->begin(), data->end());
+      for (std::size_t start = 0; start < text.size();) {
+        auto end = text.find('\n', start);
+        if (end == std::string::npos) end = text.size();
+        const auto fields = SplitTabs(text.substr(start, end - start), 6);
+        start = end + 1;
+        if (fields.size() != 6 || (fields[0] != "local" && fields[0] != "cloud")) continue;
+        SaveVersion version;
+        version.whole = fields[1] == "1";
+        version.latest = std::strtoull(fields[4].c_str(), nullptr, 10);
+        version.device = fields[5];
+        recorded[fields[0] == "cloud"] = std::move(version);
+      }
+    }
+    for (const bool cloud : {false, true}) {
+      auto version = recorded[cloud];
+      version.id = name;
+      version.cloud = cloud;
+      version.kept = std::strtoll(name.c_str(), nullptr, 10);
+      // Counted rather than taken from the record: a copy somebody took files from isn't offered as more than it is.
+      const auto recorded_whole = version.whole;
+      for (const char* root : {"game", "prefix"}) {
+        GameSaveLocation kept;
+        kept.game_root = path + (cloud ? "/cloud/" : "/") + root;
+        std::vector<std::string> files;
+        Enumerate(kept, SaveRoot::kGame, "", true, 0, &files);
+        for (const auto& file : files) {
+          struct stat info {};
+          if (stat((kept.game_root + "/" + file).c_str(), &info) != 0) continue;
+          ++version.files;
+          version.bytes += static_cast<std::uint64_t>(info.st_size);
+        }
+      }
+      version.whole = recorded_whole;
+      if (version.files > 0) versions.push_back(std::move(version));
+    }
+  }
+  return versions;
+}
+
+bool CloudSync::RestoreVersion(const GameSaveLocation& location, const std::string& id, bool cloud, std::string* message) {
+  const auto versions = Versions(location.state_root);
+  const auto version = std::find_if(versions.begin(), versions.end(),
+                                    [&](const SaveVersion& kept) { return kept.id == id && kept.cloud == cloud; });
+  if (version == versions.end()) {
+    *message = "That older save is no longer kept.";
+    return false;
+  }
+  const auto index = LoadIndex(location.state_root);
+  if (!index.loaded) {
+    *message = "Check this game's saves first.";
+    return false;
+  }
+  const auto files = ScanLocal(location, SavePaths(SaveMapping{index.rules, {}}), Paths(index.files));
+  const auto source = location.state_root + "/" + kBackupFolder + "/" + id + (cloud ? "/cloud/" : "/");
+  // All of it beside its place first, so a full drive changes nothing.
+  std::vector<std::pair<LocalSavePath, StagedFile>> staged;
+  std::set<std::string> restored;
+  for (const auto root : {SaveRoot::kGame, SaveRoot::kPrefix}) {
+    GameSaveLocation kept;
+    kept.game_root = source + (root == SaveRoot::kGame ? "game" : "prefix");
+    std::vector<std::string> names;
+    Enumerate(kept, SaveRoot::kGame, "", true, 0, &names);
+    if (!names.empty() && RootFolder(location, root).empty()) {
+      *message = "Install the game before restoring its older saves.";
+      return false;
+    }
+    for (const auto& name : names) {
+      const LocalSavePath local{root, name};
+      const auto partial = Absolute(location, local) + kPartialSuffix;
+      if (!CopyFileAtomic(kept.game_root + "/" + name, partial, {})) {
+        std::remove(partial.c_str());
+        *message = errno == ENOSPC ? "There isn't enough free space to restore this save. Free up space, then try again."
+                                   : "The older save could not be read, so nothing was changed.";
+        return false;
+      }
+      restored.insert(local.key());
+      staged.emplace_back(local, StagedFile(partial));
+    }
+  }
+  // A second restore in the same second must not write over the copy the first one kept.
+  auto kept_at = Now();
+  const auto backups = location.state_root + "/" + kBackupFolder + "/";
+  while (IsDirectory(backups + std::to_string(kept_at))) ++kept_at;
+  const auto folder = backups + std::to_string(kept_at);
+  if (!KeepFiles(location, files, folder)) {
+    *message = "The saves here now could not be backed up, so nothing was changed.";
+    return false;
+  }
+  // Written before the first file moves: a restore cut short is still seen as the player's choice by the next check.
+  const auto baseline = LoadBaseline(location.state_root);
+  if (baseline.loaded) {
+    const auto text = "version=1\nchange=" + std::to_string(RestoredSince(location.state_root).value_or(baseline.change_number)) + "\n";
+    if (!WriteFileAtomic(location.state_root + "/" + kRestoredFile, std::vector<std::uint8_t>(text.begin(), text.end()))) {
+      *message = "The restore could not be recorded, so nothing was changed.";
+      return false;
+    }
+  }
+  bool ok = true;
+  for (auto& [local, file] : staged) ok = file.MoveTo(Absolute(location, local)) && ok;
+  // A save made after that version isn't part of it.
+  if (ok && version->whole)
+    for (const auto& [key, entry] : files)
+      if (!restored.count(key)) ok = std::remove(Absolute(location, entry.first).c_str()) == 0 && ok;
+  PruneBackups(location.state_root);
+  *message = ok ? "Older save restored · " + Plural(restored.size(), "file", "files")
+                : "Not every file of the older save could be put back. The saves from before are still in the list.";
+  return ok;
 }
 
 }  // namespace playden::steam::cloud

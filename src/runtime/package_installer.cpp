@@ -1224,12 +1224,7 @@ FilesystemPackageInstaller::TemplateMappings() const {
 namespace {
 bool TitleDirectoriesPublished(const fs::path& title);
 
-// The folders of a bottle that wineboot makes on a PC and the kit (which lists files only) never brings, as all
-// of them are empty in the template. Under drive_c/users/prospero: Unity's persistent data path needs
-// AppData/LocalLow (Caves of Qud stops at startup without it), and TEMP and TMP name AppData/Local/Temp.
-constexpr const char* kProfileFolders[] = {"AppData/LocalLow", "AppData/Local", "AppData/Local/Temp", "AppData/Roaming",
-                                           "Documents", "Saved Games", "Desktop", "Downloads",
-                                           "Music", "Pictures", "Videos"};
+// The folders of a bottle that wineboot makes on a PC and the kit never brings, besides the user folder's (kProfileFolders).
 // Under drive_c: C:\ProgramData (Common AppData; the GeForce NOW SDK that Unreal games ship stops Dead by Daylight
 // without it, and Cloud saves map WinProgramData there) and the public Documents folder. They stay private to the
 // app: only Wine opens them.

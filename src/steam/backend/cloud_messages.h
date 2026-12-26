@@ -32,6 +32,7 @@ struct RemoteFile {
   std::uint64_t raw_size = 0;
   RemoteState state = RemoteState::kPresent;
   bool reupload_requested = false;
+  std::string machine;  // the device that uploaded it, as Steam lists it; empty when it doesn't say
 };
 
 struct RemoteFileList {

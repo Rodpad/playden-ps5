@@ -8,6 +8,7 @@
 #include "runtime/game_install.h"
 #include "runtime/game_settings.h"
 #include "runtime/install_service.h"
+#include "runtime/account_saves.h"
 #include "runtime/launch_service.h"
 #include "runtime/my_presets.h"
 #include "runtime/my_templates.h"
@@ -279,6 +280,11 @@ struct RuntimeHostConfig {
   std::function<std::optional<std::pair<std::string, std::string>>()> moved_games_root;
   // Console path of the folder holding the games' Cloud indexes (.playden-saves on console storage).
   std::string cloud_saves_root;
+  // Keeps each Steam account's saves apart (runtime/account_saves.h), shared with the Cloud service. account_key makes
+  // an account's opaque key of its Steam ID. Unset: saves are not kept apart (and neither are they without
+  // cloud_saves_root).
+  runtime::AccountSaves* account_saves = nullptr;
+  std::function<std::string(std::uint64_t)> account_key;
   std::function<bool(std::string* error)> finish_games_move;
   // Publisher games (runtime/publisher_*.h): the console folder with the pack (<root>/<version>/). The upload tool
   // creates it over FTP, so Playden writes there only as root (the pack download, update::UpdateService::CheckPack).
@@ -1385,6 +1391,9 @@ class RuntimeHost {
   bool TitleListed(Composition& composition, const std::string& title_id);
   // Moves the saves of a kept bottle into the game's new bottle and drops the kept copy.
   std::string RestoreKeptSaves(Composition& composition, std::uint32_t runtime_number);
+  // Puts the signed-in Steam account's saves in the game's bottle before the game starts or its saves are deleted (issue
+  // 290). Empty: they are in place, or nothing keeps them apart here. Otherwise what the player is told.
+  std::string ClaimAccountSaves(const runtime::RuntimeInstall& record, bool deleting);
   std::string DeleteKept(Composition& composition, std::uint32_t runtime_number);
   // Lists the kept bottles; a non-Steam game's number is remembered (RememberNumber) for it.
   void PublishKeptBottles(Composition& composition);

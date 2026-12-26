@@ -355,6 +355,7 @@ void InitialPreferencesFailureRetriesWithoutOverwritingUnknownData() {
   assert(preferences.Load().preferences.reduce_motion);
   assert(std::remove((blocked + "/preferences.conf").c_str()) == 0);
   std::remove((blocked + "/preferences.conf.tmp").c_str());
+  std::remove((blocked + "/cloud-saves-on.v1").c_str());  // automatic Cloud saves were turned on for this folder
   assert(rmdir(blocked.c_str()) == 0);
 }
 
