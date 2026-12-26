@@ -236,7 +236,7 @@ std::uint64_t SettingsSteamId(const std::string& path) {
 
 // The first steam_settings folder with a settings file in a game's folder; empty when there is none.
 std::string FindSettings(const std::string& folder, int depth = 0) {
-  if (depth > 5) return {};
+  if (depth > 8) return {};
   const auto here = folder + "/" + kSettingsFolder;
   if (Exists(here + "/" + kSettingsFile)) return here;
   for (const auto& name : Names(folder))
@@ -256,6 +256,24 @@ bool SharedKey(const std::string& key) {
     if (key.compare(0, size, kept) == 0 && (key.size() == size || key[size] == '\\')) return true;
   }
   return false;
+}
+
+// Whether a registry holds a key a program made: where a game without save files keeps its progress.
+bool HasProgramKeys(const std::string& path) {
+  FILE* in = std::fopen(path.c_str(), "rb");
+  if (!in) return false;
+  std::vector<char> block(kCopyBlock);
+  bool whole = true, found = false;
+  while (!found && std::fgets(block.data(), static_cast<int>(block.size()), in)) {
+    const std::size_t size = std::strlen(block.data());
+    if (whole && block[0] == '[') {
+      const char* end = std::strrchr(block.data(), ']');
+      found = end && !SharedKey(std::string(block.data() + 1, static_cast<std::size_t>(end - block.data() - 1)));
+    }
+    whole = size > 0 && block[size - 1] == '\n';
+  }
+  std::fclose(in);
+  return found;
 }
 
 // Writes `to` as the registry `from` without the keys programs made: what a bottle nobody played in would hold.
@@ -442,6 +460,7 @@ std::vector<AccountSaves::Item> AccountSaves::Items(const SaveSet& set) const {
 bool AccountSaves::HasSaves(const SaveSet& set) const {
   for (const auto& item : Items(set))
     if (item.save && HasFiles(item.live)) return true;
+  if (!set.prefix_root.empty() && HasProgramKeys(set.prefix_root + "/" + kRegistry)) return true;
   if (loose_)
     if (const auto files = loose_(set, set.state_root)) return !files->empty();
   return false;
@@ -596,8 +615,8 @@ bool AccountSaves::Swap(const SaveSet& set, State* state, const std::string& fro
 }
 
 // Whose saves without a recorded owner are, going by the Steam account their game was set up for. Playden sets a game
-// up again for whoever signs in, and notes the account before: so a game set up for `account` with a note belonged to
-// the noted one, and a game set up for somebody else is theirs. Empty when nothing says.
+// up again for whoever signs in, and notes the first account it was set up for before: so a game set up for `account`
+// with a note belonged to the noted one, and a game set up for somebody else is theirs. Empty when nothing says.
 std::string AccountSaves::Hint(const SaveSet& set, const std::string& account) const {
   if (!key_ || set.game_root.empty()) return {};
   const auto settings = FindSettings(set.game_root);

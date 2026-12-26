@@ -148,7 +148,8 @@ int main(int argc, char** argv) {
     CHECK(EmulateSteamworks(root.string(), emulator, other).ok);
     CHECK(Read(plugin / "steam_settings/previous-account.txt") == "account_steamid=76561198000000000\n");
     CHECK(EmulateSteamworks(root.string(), emulator, identity).ok);
-    CHECK(Read(plugin / "steam_settings/previous-account.txt") == "account_steamid=76561198000000002\n");
+    // Back again before anyone recorded the owner: the note still names the first, not the newcomer.
+    CHECK(Read(plugin / "steam_settings/previous-account.txt") == "account_steamid=76561198000000000\n");
   }
   CHECK(user.find("local_save_path=C:\\Program Files (x86)\\Steam\\userdata\\0\n") != std::string::npos);
   CHECK(Read(plugin / "steam_settings/configs.app.ini") == "[app::dlcs]\nunlock_all=0\n3000=dlc3000\n3001=dlc3001\n");

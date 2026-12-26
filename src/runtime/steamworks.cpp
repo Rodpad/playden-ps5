@@ -165,15 +165,17 @@ bool WriteSettings(const fs::path& folder, const SteamworksIdentity& identity, c
   // DLC list and the installed depots.
   if (identity.owned_apps.empty()) ::unlink((settings / "owned_app_ids.txt").c_str());
   else if (!WriteAtomic(settings / "owned_app_ids.txt", Join(Sorted(identity.owned_apps), "\n") + "\n")) return false;
-  // The account the game was set up for until now: whose saves from before owners were recorded are
-  // (runtime/account_saves.h). Kept only when it changes, so it names the last other account.
+  // The account the game was set up for before any other: whose saves from before owners were recorded are
+  // (runtime/account_saves.h). Written once and never replaced: a later change of accounts, before the owner was
+  // recorded, must not make the saves the newcomer's.
   if (const auto before = ReadFile(settings / "configs.user.ini", 64 * 1024)) {
     const std::string text(before->begin(), before->end());
     const std::string field = "account_steamid=";
     if (const auto at = text.find(field); at != std::string::npos) {
       const auto end = text.find_first_not_of("0123456789", at + field.size());
       const auto id = text.substr(at + field.size(), end == std::string::npos ? std::string::npos : end - at - field.size());
-      if (!id.empty() && id.size() <= 20 && id != std::to_string(identity.steam_id) &&
+      if (!id.empty() && id.size() <= 20 && id.find_first_not_of('0') != std::string::npos &&
+          id != std::to_string(identity.steam_id) && !Exists(settings / "previous-account.txt") &&
           !WriteAtomic(settings / "previous-account.txt", field + id + "\n"))
         return false;
     }

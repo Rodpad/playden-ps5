@@ -342,6 +342,23 @@ void GameSetUpForAnotherAccount() {
   own.Write(own.set.prefix_root + "/" + kUser + "/Saved Games/a.sav", "hers");
   claim = own.saves.Claim(own.set, kWife);
   CHECK(claim.status == SaveClaim::kUnknown);  // nothing says they aren't somebody else's from before: asked
+
+  // The same with progress only in the registry, and the settings deep in an Unreal game's folders.
+  Console registry_only;
+  registry_only.Write(registry_only.set.prefix_root + "/user.reg",
+                      "WINE REGISTRY Version 2\n\n[Software\\\\Wine\\\\Fonts] 1\n\n[Software\\\\Studio\\\\Game] 1\n\"P\"=dword:00000007\n");
+  CHECK(registry_only.saves.Claim(registry_only.set, kWife).status == SaveClaim::kUnknown);
+  registry_only.Write(registry_only.set.game_root + "/Engine/Binaries/ThirdParty/Steamworks/Steamv153/Win64/steam_settings/configs.user.ini",
+                      "account_steamid=1\n");
+  CHECK(registry_only.saves.Claim(registry_only.set, kWife).status == SaveClaim::kOurs);
+  CHECK(registry_only.Read(registry_only.set.prefix_root + "/user.reg").find("Studio") == std::string::npos);
+  // The first owner came back before the owner was recorded: the note names them, and they keep their own.
+  Console back;
+  back.Write(back.set.game_root + "/" + kSettings + "/configs.user.ini", "account_steamid=1\n");
+  back.Write(back.set.game_root + "/" + kSettings + "/previous-account.txt", "account_steamid=1\n");
+  back.Write(back.set.prefix_root + "/" + kUser + "/Saved Games/a.sav", "luke's");
+  claim = back.saves.Claim(back.set, kLuke);
+  CHECK(claim.status == SaveClaim::kOurs && !claim.switched && back.Read(back.set.prefix_root + "/" + kUser + "/Saved Games/a.sav") == "luke's");
 }
 
 int main() {
