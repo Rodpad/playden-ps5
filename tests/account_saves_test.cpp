@@ -342,12 +342,19 @@ void GameSetUpForAnotherAccount() {
   own.Write(own.set.prefix_root + "/" + kUser + "/Saved Games/a.sav", "hers");
   claim = own.saves.Claim(own.set, kWife);
   CHECK(claim.status == SaveClaim::kUnknown);  // nothing says they aren't somebody else's from before: asked
+  // She doesn't answer, and the other account signs in: the game is set up again and the note now names her. The
+  // question stands, and the saves are not taken for hers.
+  own.Write(own.set.game_root + "/" + kSettings + "/configs.user.ini", "[user::general]\naccount_steamid=1\n");
+  own.Write(own.set.game_root + "/" + kSettings + "/previous-account.txt", "account_steamid=2\n");
+  claim = own.saves.Claim(own.set, kLuke);
+  CHECK(claim.status == SaveClaim::kUnknown && own.Read(own.set.prefix_root + "/" + kUser + "/Saved Games/a.sav") == "hers");
 
   // The same with progress only in the registry, and the settings deep in an Unreal game's folders.
   Console registry_only;
   registry_only.Write(registry_only.set.prefix_root + "/user.reg",
                       "WINE REGISTRY Version 2\n\n[Software\\\\Wine\\\\Fonts] 1\n\n[Software\\\\Studio\\\\Game] 1\n\"P\"=dword:00000007\n");
   CHECK(registry_only.saves.Claim(registry_only.set, kWife).status == SaveClaim::kUnknown);
+  fs::remove(registry_only.set.state_root + "/owner-asked");  // as if nobody had been asked yet
   registry_only.Write(registry_only.set.game_root + "/Engine/Binaries/ThirdParty/Steamworks/Steamv153/Win64/steam_settings/configs.user.ini",
                       "account_steamid=1\n");
   CHECK(registry_only.saves.Claim(registry_only.set, kWife).status == SaveClaim::kOurs);

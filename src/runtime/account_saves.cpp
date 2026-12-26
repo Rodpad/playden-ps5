@@ -706,7 +706,9 @@ ClaimResult AccountSaves::Claim(const SaveSet& set, const std::string& account, 
   }
   if (!state.known) {
     state.owner = BaselineAccount(set.state_root);
-    if (state.owner.empty() && !options.fresh) {
+    // Once somebody was asked, the question stands: a game set up again since then says nothing about who played before.
+    const auto asked = set.state_root + "/owner-asked";
+    if (state.owner.empty() && !options.fresh && !Exists(asked)) {
       state.owner = Hint(set, account);
       if (!state.owner.empty()) Log("account saves owner taken from the game's Steam settings");
     }
@@ -718,6 +720,8 @@ ClaimResult AccountSaves::Claim(const SaveSet& set, const std::string& account, 
         Log("account saves put away without an owner");
         return Result(set, state, account, true);
       } else {
+        if (!Exists(asked) && MakeFolders(set.state_root))
+          if (FILE* file = std::fopen(asked.c_str(), "wb")) std::fclose(file);
         result.status = SaveClaim::kUnknown;
         return result;
       }
