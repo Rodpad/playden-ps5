@@ -29,9 +29,11 @@ constexpr const char* kEmulatorFolder = "drive_c/Program Files (x86)/Steam/userd
 constexpr const char* kSteamSignIn = "AppData/Local/Steam/local.vdf";
 constexpr const char* kRegistry = "user.reg";
 constexpr const char* kRegistryItem = "registry";
-// Where Playden writes the emulator's settings in a bottle (runtime/steamworks.cpp), with the Steam ID it was set up for.
-constexpr const char* kClientSettings = "drive_c/playden/steamclient/steam_settings/configs.user.ini";
+// Playden writes the emulator's settings beside a game's Steam library, in steam_settings (runtime/steamworks.cpp):
+// configs.user.ini names the Steam ID the game is set up for, and previous-account.txt the one before it.
+constexpr const char* kSettingsFolder = "steam_settings";
 constexpr const char* kSettingsFile = "configs.user.ini";
+constexpr const char* kPreviousAccount = "previous-account.txt";
 constexpr std::size_t kMaxRegistryBytes = 64u * 1024 * 1024;
 // What Cloud sync keeps about the saves in place (steam/backend/cloud_sync.cpp, steam/cloud_service.cpp).
 constexpr const char* kSyncFiles[] = {"cloud-baseline.txt", "cloud-index.txt", "cloud-status.txt", "cloud-restored.txt",
@@ -172,7 +174,7 @@ bool HasFiles(const std::string& folder, const std::string& relative = {}, int d
     struct stat info {};
     if (!Exists(folder + "/" + child, &info)) continue;
     // A game's log (Unity's Player.log) and the emulator's copy of its settings are no saves.
-    if (S_ISREG(info.st_mode) && (name == kSettingsFile || (name.size() > 4 && name.compare(name.size() - 4, 4, ".log") == 0)))
+    if (S_ISREG(info.st_mode) && (child == "settings/configs.user.ini" || (name.size() > 4 && name.compare(name.size() - 4, 4, ".log") == 0)))
       continue;
     if (S_ISREG(info.st_mode)) return true;
     if (S_ISDIR(info.st_mode) && HasFiles(folder, child, depth + 1)) return true;
@@ -232,14 +234,15 @@ std::uint64_t SettingsSteamId(const std::string& path) {
   return 0;
 }
 
-// The Steam ID in the first emulator settings file below a folder; 0 when there is none.
-std::uint64_t FindSteamId(const std::string& folder, int depth = 0) {
-  if (depth > 4) return 0;
-  if (const auto id = SettingsSteamId(folder + "/" + kSettingsFile)) return id;
+// The first steam_settings folder with a settings file in a game's folder; empty when there is none.
+std::string FindSettings(const std::string& folder, int depth = 0) {
+  if (depth > 5) return {};
+  const auto here = folder + "/" + kSettingsFolder;
+  if (Exists(here + "/" + kSettingsFile)) return here;
   for (const auto& name : Names(folder))
-    if (IsFolder(folder + "/" + name))
-      if (const auto id = FindSteamId(folder + "/" + name, depth + 1)) return id;
-  return 0;
+    if (name != kSettingsFolder && IsFolder(folder + "/" + name))
+      if (auto found = FindSettings(folder + "/" + name, depth + 1); !found.empty()) return found;
+  return {};
 }
 
 // Whether a registry key is kept for an account that gets a new registry: Windows' and the bottle's own, never a game's.
@@ -592,20 +595,21 @@ bool AccountSaves::Swap(const SaveSet& set, State* state, const std::string& fro
   return Finish(set, state, false, message);
 }
 
-// Whose the saves are, going by the Steam ID their game was last set up for: in the bottle (slot empty) or put away in
-// a slot. Empty when nothing says.
-std::string AccountSaves::Hint(const std::string& prefix_root, const std::string& slot) const {
-  if (!key_) return {};
-  std::uint64_t id = 0;
-  if (!slot.empty()) {
-    id = FindSteamId(slot + "/steam");
-  } else if (!prefix_root.empty()) {
-    id = FindSteamId(prefix_root + "/" + kEmulatorFolder);
-    if (!id) id = SettingsSteamId(prefix_root + "/" + kClientSettings);
-  }
-  if (!id) return {};
-  const auto key = key_(id);
-  return IsSlot(key) ? key : std::string();
+// Whose saves without a recorded owner are, going by the Steam account their game was set up for. Playden sets a game
+// up again for whoever signs in, and notes the account before: so a game set up for `account` with a note belonged to
+// the noted one, and a game set up for somebody else is theirs. Empty when nothing says.
+std::string AccountSaves::Hint(const SaveSet& set, const std::string& account) const {
+  if (!key_ || set.game_root.empty()) return {};
+  const auto settings = FindSettings(set.game_root);
+  if (settings.empty()) return {};
+  const auto key = [&](std::uint64_t id) {
+    const auto value = id ? key_(id) : std::string();
+    return IsSlot(value) ? value : std::string();
+  };
+  const auto current = key(SettingsSteamId(settings + "/" + kSettingsFile));
+  if (current.empty()) return {};
+  if (current != account) return current;
+  return key(SettingsSteamId(settings + "/" + kPreviousAccount));
 }
 
 // Saves swapped before the registry was: the one in place was last written by whoever played last. When that was
@@ -658,9 +662,6 @@ ClaimResult AccountSaves::Result(const SaveSet& set, const State& state, const s
   const auto unclaimed = SlotFolder(set.state_root, kUnclaimed);
   for (const char* name : {"user", "steam", "files"}) result.offered = result.offered || IsFolder(unclaimed + "/" + name);
   if (std::find(state.declined.begin(), state.declined.end(), account) != state.declined.end()) result.offered = false;
-  // Known to be another account's: not this one's to take.
-  if (result.offered)
-    if (const auto hint = Hint({}, unclaimed); !hint.empty() && hint != account) result.offered = false;
   return result;
 }
 
@@ -687,7 +688,7 @@ ClaimResult AccountSaves::Claim(const SaveSet& set, const std::string& account, 
   if (!state.known) {
     state.owner = BaselineAccount(set.state_root);
     if (state.owner.empty() && !options.fresh) {
-      state.owner = Hint(set.prefix_root, {});
+      state.owner = Hint(set, account);
       if (!state.owner.empty()) Log("account saves owner taken from the game's Steam settings");
     }
     if (state.owner.empty()) {
@@ -713,16 +714,6 @@ ClaimResult AccountSaves::Claim(const SaveSet& set, const std::string& account, 
     // Files of the game's own folder that waited for the game to be installed again.
     if (!RestoreLoose(set, SlotFolder(set.state_root, account), &message)) return failed(message);
     ::rmdir(SlotFolder(set.state_root, account).c_str());
-  }
-  // Saves put away without an owner that the game's Steam settings say are this account's come back by themselves; what
-  // the account saved since is kept beside them.
-  if (const auto unclaimed = SlotFolder(set.state_root, kUnclaimed);
-      (IsFolder(unclaimed + "/user") || IsFolder(unclaimed + "/steam")) && Hint({}, unclaimed) == account) {
-    state.declined.clear();
-    if (!Swap(set, &state, FreeName(set.state_root + "/" + kAccounts, "replaced-"), kUnclaimed, account, &message))
-      return failed(message);
-    Log("account saves without an owner given back to the account that played them");
-    switched = true;
   }
   return Result(set, state, account, switched);
 }

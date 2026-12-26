@@ -57,8 +57,8 @@ class AccountSaves {
   // The loose files of a game, from the Cloud index in `index_folder`; nothing when there is no index to tell.
   using LooseFiles = std::function<std::optional<std::vector<LooseFile>>(const SaveSet&, const std::string& index_folder)>;
 
-  // The key of a Steam ID, as Claim's `account`. With it, the Steam ID a game was last set up for (the emulator's
-  // configs.user.ini) says whose saves without a recorded owner are, and nobody is asked.
+  // The key of a Steam ID, as Claim's `account`. With it, the Steam account a game was set up for (steam_settings in
+  // the game's folder) says whose saves without a recorded owner are, and nobody is asked.
   using AccountKey = std::function<std::string(std::uint64_t)>;
 
   explicit AccountSaves(LooseFiles loose = {}, std::function<void(const std::string&)> log = {}, AccountKey key = {});
@@ -87,7 +87,7 @@ class AccountSaves {
   static bool Save(const std::string& state_root, const State& state);
   std::vector<Item> Items(const SaveSet& set) const;
   bool HasSaves(const SaveSet& set) const;
-  std::string Hint(const std::string& prefix_root, const std::string& slot) const;
+  std::string Hint(const SaveSet& set, const std::string& account) const;
   bool AdoptRegistry(const SaveSet& set, State* state, std::string* message);
   bool Swap(const SaveSet& set, State* state, const std::string& from, const std::string& to, const std::string& owner,
             std::string* message);

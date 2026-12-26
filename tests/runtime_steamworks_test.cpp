@@ -140,6 +140,16 @@ int main(int argc, char** argv) {
   const auto user = Read(plugin / "steam_settings/configs.user.ini");
   CHECK(user.find("account_name=playerone\n") != std::string::npos);
   CHECK(user.find("account_steamid=76561198000000000\n") != std::string::npos);
+  // Set up for another account: the one before is noted, for saves from before owners were recorded (account_saves.h).
+  CHECK(!fs::exists(plugin / "steam_settings/previous-account.txt"));
+  {
+    auto other = identity;
+    other.steam_id = 76561198000000002ULL;
+    CHECK(EmulateSteamworks(root.string(), emulator, other).ok);
+    CHECK(Read(plugin / "steam_settings/previous-account.txt") == "account_steamid=76561198000000000\n");
+    CHECK(EmulateSteamworks(root.string(), emulator, identity).ok);
+    CHECK(Read(plugin / "steam_settings/previous-account.txt") == "account_steamid=76561198000000002\n");
+  }
   CHECK(user.find("local_save_path=C:\\Program Files (x86)\\Steam\\userdata\\0\n") != std::string::npos);
   CHECK(Read(plugin / "steam_settings/configs.app.ini") == "[app::dlcs]\nunlock_all=0\n3000=dlc3000\n3001=dlc3001\n");
   CHECK(Read(plugin / "steam_settings/configs.main.ini") ==

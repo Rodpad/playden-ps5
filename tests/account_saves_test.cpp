@@ -236,7 +236,7 @@ void FailureKeepsEverything() {
 
 }  // namespace
 
-constexpr const char* kSettings = "drive_c/playden/steamclient/steam_settings/configs.user.ini";
+constexpr const char* kSettings = "Game_Data/Plugins/x86_64/steam_settings";
 
 // The first console test: a game without Steam Cloud, last played by one account, opened by the other. Nobody is asked,
 // the game's log is no save, and the registry where it keeps its progress follows the account.
@@ -245,7 +245,12 @@ void LastPlayerOwnsUnrecordedSaves() {
   const auto user = console.set.prefix_root + "/" + kUser;
   const auto registry = console.set.prefix_root + "/user.reg";
   console.Write(user + "/AppData/LocalLow/Studio/Game/save.dat", "luke's");
-  console.Write(console.set.prefix_root + "/" + kSettings, "[user::general]\naccount_name=luke\naccount_steamid=1\nlanguage=english\n");
+  // Playden set the game up again for the wife when she signed in, and noted who it was set up for before. The
+  // emulator's own copy of its settings names nobody, as on the console.
+  console.Write(console.set.game_root + "/" + kSettings + "/configs.user.ini",
+                "[user::general]\naccount_name=wife\naccount_steamid=2\nlanguage=english\n");
+  console.Write(console.set.game_root + "/" + kSettings + "/previous-account.txt", "account_steamid=1\n");
+  console.Write(console.set.prefix_root + "/" + kSteam + "/settings/configs.user.ini", "[user::general]\nip_country=US\n");
   console.Write(registry,
                 "WINE REGISTRY Version 2\n;; All keys relative to \\\\User\\\\S-1-5-21-0-0-0-1000\n\n#arch=win64\n\n"
                 "[Control Panel\\\\Desktop] 1700000000\n\"FontSmoothing\"=\"2\"\n\n"
@@ -288,8 +293,8 @@ void LogsAreNotSaves() {
   CHECK(claim.status == SaveClaim::kOurs && !claim.switched);
 }
 
-// Saves put away as nobody's by the build before this one (the first console test): the account whose Steam ID is on
-// them gets them back by itself, the other is not offered them, and the registry from before goes with them.
+// Saves put away as nobody's by the build before this one (the first console test): the registry from before goes
+// with them, and the account that takes them gets both.
 void PutAwaySavesFindTheirOwner() {
   Console console;
   const auto user = console.set.prefix_root + "/" + kUser;
@@ -300,7 +305,7 @@ void PutAwaySavesFindTheirOwner() {
   struct timeval old[2] = {{1'700'000'000, 0}, {1'700'000'000, 0}};
   CHECK(::utimes(registry.c_str(), old) == 0);
   console.Write(unclaimed + "/user/AppData/LocalLow/Studio/Game/save.dat", "luke's");
-  console.Write(unclaimed + "/steam/settings/configs.user.ini", "[user::general]\naccount_steamid=1\n");
+  console.Write(unclaimed + "/steam/settings/configs.user.ini", "[user::general]\nip_country=US\n");
   console.Write(console.set.state_root + "/saves-owner.txt", "version=1\nowner=" + kWife + "\ndeclined=" + kWife + "\n");
 
   auto claim = console.saves.Claim(console.set, kWife);
@@ -310,16 +315,40 @@ void PutAwaySavesFindTheirOwner() {
   CHECK(console.Read(console.set.state_root + "/registry-before-accounts") == lukes_registry);
 
   claim = console.saves.Claim(console.set, kLuke);
-  CHECK(claim.status == SaveClaim::kOurs && claim.switched && !claim.offered);
+  CHECK(claim.status == SaveClaim::kOurs && claim.switched && claim.offered);
+  CHECK(console.saves.Answer(console.set, kLuke, true).status == SaveClaim::kOurs);
   CHECK(console.Read(user + "/AppData/LocalLow/Studio/Game/save.dat") == "luke's");
   CHECK(console.Read(registry) == lukes_registry);
   CHECK(!fs::exists(unclaimed + "/user"));
+}
+
+// A game still set up for the account that played it (nobody signed in since): the saves are that account's, and a
+// game that only saves in the registry is not handed to whoever asks first.
+void GameSetUpForAnotherAccount() {
+  Console console;
+  const auto registry = console.set.prefix_root + "/user.reg";
+  console.Write(console.set.game_root + "/" + kSettings + "/configs.user.ini", "[user::general]\naccount_steamid=1\n");
+  console.Write(registry, "WINE REGISTRY Version 2\n\n[Software\\\\Studio\\\\Game] 1700000000\n\"Progress\"=dword:00000007\n");
+  const auto lukes_registry = console.Read(registry);
+  auto claim = console.saves.Claim(console.set, kWife);
+  CHECK(claim.status == SaveClaim::kOurs && claim.switched);
+  CHECK(console.Read(registry).find("Progress") == std::string::npos);
+  claim = console.saves.Claim(console.set, kLuke);
+  CHECK(console.Read(registry) == lukes_registry);
+
+  // Set up for the one who asks and nobody before: theirs.
+  Console own;
+  own.Write(own.set.game_root + "/" + kSettings + "/configs.user.ini", "[user::general]\naccount_steamid=2\n");
+  own.Write(own.set.prefix_root + "/" + kUser + "/Saved Games/a.sav", "hers");
+  claim = own.saves.Claim(own.set, kWife);
+  CHECK(claim.status == SaveClaim::kUnknown);  // nothing says they aren't somebody else's from before: asked
 }
 
 int main() {
   LastPlayerOwnsUnrecordedSaves();
   LogsAreNotSaves();
   PutAwaySavesFindTheirOwner();
+  GameSetUpForAnotherAccount();
   EachAccountSeesItsOwnSaves();
   OlderSavesFollowTheirLastSync();
   UnknownOwnerIsAsked();
