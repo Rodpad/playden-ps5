@@ -264,11 +264,14 @@ int shim_peer_parse(const char *json, struct shim_peer *out)
     /* Every port's connections; a status without the list says nothing of them, which is not none. */
     at = strstr(json, "\"forwards\"");
     if (!at) return -1;
-    while ((at = strstr(at, "\"links\"")) != NULL) {
-        unsigned long long n = 0;
+    while ((at = strstr(at, "{\"port\"")) != NULL) {
+        unsigned long long port = 0, links = 0, bytes = 0;
 
-        if (get_number(at, "links", &n) != 1) return -1;
-        out->links += (unsigned)n;
+        if (get_number(at, "port", &port) != 1 || get_number(at, "links", &links) != 1 || get_number(at, "bytes", &bytes) != 1)
+            return -1;
+        out->links += (unsigned)links;
+        if (port != 9120) out->other_links += (unsigned)links;
+        out->bytes += bytes;
         at += 7;
     }
     return 0;
@@ -276,7 +279,14 @@ int shim_peer_parse(const char *json, struct shim_peer *out)
 
 int shim_peer_idle(const struct shim_peer *peer)
 {
-    return peer->ok && !strcmp(peer->state, "ready") && !strcmp(peer->source, "dhcp") && peer->links == 0;
+    return peer->ok && !strcmp(peer->state, "ready") && !strcmp(peer->source, "dhcp");
+}
+
+int shim_peer_quiet(const struct shim_peer *before, const struct shim_peer *now)
+{
+    if (!shim_peer_idle(before) || !shim_peer_idle(now)) return 0;
+    if (now->other_links || now->links > before->links || now->bytes < before->bytes) return 0;
+    return now->bytes - before->bytes < SHIM_QUIET_BYTES;
 }
 
 /* ---- the port -------------------------------------------------------------------------- */

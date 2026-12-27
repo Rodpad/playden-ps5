@@ -27,7 +27,8 @@ static int failures;
     } while (0)
 
 /* A status as PS5Upload's own daemon writes it (payload/usbnet/main.c, 14.0.9). */
-static const char *peer_status(char *out, size_t cap, const char *state, const char *source, unsigned ava1, unsigned relay)
+static const char *peer_status(char *out, size_t cap, const char *state, const char *source, unsigned ava1, unsigned relay,
+                               unsigned long long ava1_bytes)
 {
     snprintf(out, cap,
              "{\"ok\":true,\"elf\":\"9f2c4e6a8b0d1f35\",\"pid\":88,\"state\":\"%s\",\"why\":\"\",\"chip\":\"RTL8156B\","
@@ -38,10 +39,10 @@ static const char *peer_status(char *out, size_t cap, const char *state, const c
              "\"rx_csum_soft\":10,\"tuning\":\"\",\"rx_mode\":\"pipelined\",\"rx_kib\":64,\"rx_buffers\":8,\"big_buffers\":0,"
              "\"rx_whole\":0,\"rx_chained\":0,\"rx_deep_on\":0,\"rx_depth\":0,\"rx_why\":\"\",\"mtu_why\":\"\","
              "\"usb_errors\":{\"out\":0,\"in\":0,\"start\":0,\"complete\":0,\"scan\":0},\"perf\":{\"links\":7,\"busy_ms\":0},"
-             "\"forwards\":[{\"port\":9120,\"on\":true,\"listening\":true,\"links\":%u,\"bytes\":0},"
+             "\"forwards\":[{\"port\":9120,\"on\":true,\"listening\":true,\"links\":%u,\"bytes\":%llu},"
              "{\"port\":9186,\"on\":true,\"listening\":true,\"links\":%u,\"bytes\":5},"
              "{\"port\":9180,\"on\":false,\"listening\":false,\"links\":0,\"bytes\":0}]}\n",
-             state, source, ava1, relay);
+             state, source, ava1, ava1_bytes, relay);
     return out;
 }
 
@@ -129,26 +130,38 @@ static void answers(void)
 
 static void takeover(void)
 {
-    struct shim_peer peer;
+    struct shim_peer before, now;
     char text[2048];
 
-    /* Ready on a router's address and carrying nothing: the only time it may be asked to stop. */
-    CHECK(shim_peer_parse(peer_status(text, sizeof text, "ready", "dhcp", 0, 0), &peer) == 0 && shim_peer_idle(&peer));
-    CHECK(peer.links == 0);
-    /* A transfer, or the desktop app's connection, is never cut off. */
-    CHECK(shim_peer_parse(peer_status(text, sizeof text, "ready", "dhcp", 1, 0), &peer) == 0 && !shim_peer_idle(&peer));
-    CHECK(shim_peer_parse(peer_status(text, sizeof text, "ready", "dhcp", 0, 2), &peer) == 0 && !shim_peer_idle(&peer) && peer.links == 2);
+    /* Ready on a router's address and carrying nothing: it may be asked to stop. */
+    CHECK(shim_peer_parse(peer_status(text, sizeof text, "ready", "dhcp", 0, 0, 0), &before) == 0 && shim_peer_idle(&before));
+    CHECK(before.links == 0 && before.other_links == 0 && before.bytes == 5);
+    now = before;
+    CHECK(shim_peer_quiet(&before, &now));
+    /* The desktop app, open and doing nothing: one connection and a few bytes every 2 s. */
+    CHECK(shim_peer_parse(peer_status(text, sizeof text, "ready", "dhcp", 1, 0, 1000), &before) == 0);
+    CHECK(shim_peer_parse(peer_status(text, sizeof text, "ready", "dhcp", 1, 0, 1200), &now) == 0 && now.links == 1);
+    CHECK(shim_peer_quiet(&before, &now));
+    /* A transfer is never cut off: bytes move, or a connection was added, or a relay runs. */
+    CHECK(shim_peer_parse(peer_status(text, sizeof text, "ready", "dhcp", 1, 0, 1000 + SHIM_QUIET_BYTES), &now) == 0);
+    CHECK(!shim_peer_quiet(&before, &now));
+    CHECK(shim_peer_parse(peer_status(text, sizeof text, "ready", "dhcp", 2, 0, 1000), &now) == 0 && !shim_peer_quiet(&before, &now));
+    CHECK(shim_peer_parse(peer_status(text, sizeof text, "ready", "dhcp", 1, 1, 1000), &now) == 0 && now.other_links == 1);
+    CHECK(!shim_peer_quiet(&before, &now));
+    /* Its counters started again: a new daemon, which says nothing of the last one. */
+    CHECK(shim_peer_parse(peer_status(text, sizeof text, "ready", "dhcp", 1, 0, 10), &now) == 0 && !shim_peer_quiet(&before, &now));
     /* A cable straight to a computer is PS5Upload's alone. */
-    CHECK(shim_peer_parse(peer_status(text, sizeof text, "ready", "static", 0, 0), &peer) == 0 && !shim_peer_idle(&peer));
-    CHECK(shim_peer_parse(peer_status(text, sizeof text, "ready", "link-local", 0, 0), &peer) == 0 && !shim_peer_idle(&peer));
-    CHECK(shim_peer_parse(peer_status(text, sizeof text, "starting", "", 0, 0), &peer) == 0 && !shim_peer_idle(&peer));
-    CHECK(shim_peer_parse(peer_status(text, sizeof text, "no_address", "", 0, 0), &peer) == 0 && !shim_peer_idle(&peer));
-    /* An answer that cannot be read says nothing, which is not "idle". */
-    CHECK(shim_peer_parse("{\"ok\":false,\"error\":\"key\"}\n", &peer) != 0);
-    CHECK(shim_peer_parse("{\"ok\":true,\"state\":\"ready\",\"source\":\"dhcp\"}\n", &peer) != 0);
-    CHECK(shim_peer_parse("", &peer) != 0);
-    memset(&peer, 0, sizeof peer);
-    CHECK(!shim_peer_idle(&peer));
+    CHECK(shim_peer_parse(peer_status(text, sizeof text, "ready", "static", 0, 0, 0), &now) == 0 && !shim_peer_idle(&now));
+    CHECK(!shim_peer_quiet(&now, &now));
+    CHECK(shim_peer_parse(peer_status(text, sizeof text, "ready", "link-local", 0, 0, 0), &now) == 0 && !shim_peer_idle(&now));
+    CHECK(shim_peer_parse(peer_status(text, sizeof text, "starting", "", 0, 0, 0), &now) == 0 && !shim_peer_idle(&now));
+    CHECK(shim_peer_parse(peer_status(text, sizeof text, "no_address", "", 0, 0, 0), &now) == 0 && !shim_peer_idle(&now));
+    /* An answer that cannot be read says nothing, which is not "quiet": nor is the look before one. */
+    CHECK(shim_peer_parse("{\"ok\":false,\"error\":\"key\"}\n", &now) != 0);
+    CHECK(shim_peer_parse("{\"ok\":true,\"state\":\"ready\",\"source\":\"dhcp\"}\n", &now) != 0);
+    CHECK(shim_peer_parse("", &now) != 0);
+    memset(&now, 0, sizeof now);
+    CHECK(!shim_peer_idle(&now) && !shim_peer_quiet(&now, &before) && !shim_peer_quiet(&before, &now));
 }
 
 /* ---- the port ---- */

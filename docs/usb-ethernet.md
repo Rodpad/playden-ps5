@@ -32,10 +32,11 @@ daemon for it. Both work on one adapter with nothing to change in PS5Upload: Pla
 in that daemon's place, and passes connections that arrive on the adapter for PS5Upload's ports on to PS5Upload, at the
 same address. The row then ends with "Shared with PS5Upload."
 
-- **PS5Upload started first.** Playden waits while PS5Upload's daemon carries any connection (a transfer, or the
-  desktop app connected through the adapter) and says it cannot use the adapter because PS5Upload is using it. Once that
-  daemon has carried nothing for ten seconds, Playden asks it to stop, as PS5Upload itself does, and takes the adapter;
-  PS5Upload finds Playden's daemon in its place. The adapter is away for about 20 seconds.
+- **PS5Upload started first.** Playden waits while PS5Upload's daemon carries a transfer and says it cannot use the
+  adapter because PS5Upload is using it. Once that daemon has carried no transfer for ten seconds (the desktop app may
+  be open and connected: its one connection only sends a few bytes every two seconds), Playden asks it to stop, as
+  PS5Upload itself does, and takes the adapter; PS5Upload finds Playden's daemon in its place. The adapter is away for
+  about 20 seconds, and the desktop app connects again by itself.
 - **Playden started first.** PS5Upload finds Playden's daemon and uses it.
 - **Playden closed.** Its daemon keeps running for PS5Upload until PS5Upload stops asking for the adapter.
 - **Rest mode.** Everything stops, as PS5Upload's own daemon does. After it, whichever program starts first has the
