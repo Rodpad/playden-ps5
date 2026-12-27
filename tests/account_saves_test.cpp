@@ -293,8 +293,9 @@ void LogsAreNotSaves() {
   CHECK(claim.status == SaveClaim::kOurs && !claim.switched);
 }
 
-// Saves put away as nobody's by the build before this one (the first console test): the registry from before goes
-// with them, and the account that takes them gets both.
+// The console after the first test: Luke's saves were put away as nobody's by the build before this one, the registry
+// was never swapped, and Luke is the one signed in again. His registry stays his whatever he answers, the wife starts
+// without his game keys, and a copy of the registry as it was is kept.
 void PutAwaySavesFindTheirOwner() {
   Console console;
   const auto user = console.set.prefix_root + "/" + kUser;
@@ -306,20 +307,27 @@ void PutAwaySavesFindTheirOwner() {
   CHECK(::utimes(registry.c_str(), old) == 0);
   console.Write(unclaimed + "/user/AppData/LocalLow/Studio/Game/save.dat", "luke's");
   console.Write(unclaimed + "/steam/settings/configs.user.ini", "[user::general]\nip_country=US\n");
-  console.Write(console.set.state_root + "/saves-owner.txt", "version=1\nowner=" + kWife + "\ndeclined=" + kWife + "\n");
+  // The wife's own (empty) folders, put away when Luke signed in again: newer than the registry.
+  console.Write(console.set.state_root + "/accounts/" + kWife + "/user/Saved Games/desktop.ini", "");
+  console.Write(console.set.state_root + "/saves-owner.txt", "version=1\nowner=" + kLuke + "\ndeclined=" + kWife + "\n");
 
-  auto claim = console.saves.Claim(console.set, kWife);
-  CHECK(claim.status == SaveClaim::kOurs && !claim.offered);
-  CHECK(console.Read(registry).find("Progress") == std::string::npos);
-  CHECK(console.Read(unclaimed + "/registry") == lukes_registry);
+  auto claim = console.saves.Claim(console.set, kLuke);
+  CHECK(claim.status == SaveClaim::kOurs && !claim.switched && claim.offered);
+  CHECK(console.Read(registry) == lukes_registry);
   CHECK(console.Read(console.set.state_root + "/registry-before-accounts") == lukes_registry);
+  CHECK(!fs::exists(console.set.state_root + "/accounts/" + kWife + "/registry"));
 
-  claim = console.saves.Claim(console.set, kLuke);
-  CHECK(claim.status == SaveClaim::kOurs && claim.switched && claim.offered);
   CHECK(console.saves.Answer(console.set, kLuke, true).status == SaveClaim::kOurs);
   CHECK(console.Read(user + "/AppData/LocalLow/Studio/Game/save.dat") == "luke's");
   CHECK(console.Read(registry) == lukes_registry);
   CHECK(!fs::exists(unclaimed + "/user"));
+
+  claim = console.saves.Claim(console.set, kWife);
+  CHECK(claim.status == SaveClaim::kOurs && claim.switched && !claim.offered);
+  CHECK(console.Read(registry).find("Progress") == std::string::npos);
+  CHECK(!fs::exists(user + "/AppData/LocalLow/Studio"));
+  claim = console.saves.Claim(console.set, kLuke);
+  CHECK(console.Read(registry) == lukes_registry && console.Read(user + "/AppData/LocalLow/Studio/Game/save.dat") == "luke's");
 }
 
 // A game still set up for the account that played it (nobody signed in since): the saves are that account's, and a

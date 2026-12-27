@@ -580,7 +580,9 @@ bool AccountSaves::Finish(const SaveSet& set, State* state, bool resuming, std::
   // An account that never played here gets a registry without the other's games in it; a bottle is not started without one.
   if (const auto live = set.prefix_root + "/" + kRegistry; !set.prefix_root.empty() && !Exists(live)) {
     const auto parked = SlotFolder(set.state_root, state->from) + "/" + kRegistryItem;
-    if (Exists(parked) && !NewRegistry(parked, live)) {
+    // The same account goes on (it took back saves put away as nobody's, which have no registry): its own stays.
+    const bool same = !state->owner.empty() && state->owner == state->next_owner;
+    if (Exists(parked) && !(same ? Move(parked, live) : NewRegistry(parked, live))) {
       *message = Why("The Windows registry for this account could not be made.");
       return false;
     }
@@ -631,39 +633,13 @@ std::string AccountSaves::Hint(const SaveSet& set, const std::string& account) c
   return key(SettingsSteamId(settings + "/" + kPreviousAccount));
 }
 
-// Saves swapped before the registry was: the one in place was last written by whoever played last. When that was
-// before the newest of the accounts put away, it is theirs and goes to them; the account in place gets a new one.
+// Saves swapped before the registry was: nothing on a console says who wrote the registry in place last, so it
+// stays with the account whose saves are in place, and a copy of it as it was is kept for good. From here on each
+// account has its own.
 bool AccountSaves::AdoptRegistry(const SaveSet& set, State* state, std::string* message) {
-  const auto live = set.prefix_root + "/" + kRegistry;
   if (!KeepFirstRegistry(set.state_root, set.prefix_root)) {
     *message = Why("A copy of the Windows registry could not be kept, so nothing was moved.");
     return false;
-  }
-  struct stat registry {};
-  std::string newest;
-  struct stat newest_info {};
-  if (Exists(live, &registry)) {
-    const auto accounts = set.state_root + "/" + kAccounts;
-    for (const auto& name : Names(accounts)) {
-      struct stat info {};
-      const auto slot = accounts + "/" + name;
-      if (!IsSlot(name) || name == state->owner || !Exists(slot, &info) || !S_ISDIR(info.st_mode)) continue;
-      if (!IsFolder(slot + "/user") && !IsFolder(slot + "/steam")) continue;
-      if (newest.empty() || info.st_mtime > newest_info.st_mtime) {
-        newest = slot;
-        newest_info = info;
-      }
-    }
-  }
-  if (!newest.empty() && !Exists(newest + "/" + kRegistryItem) && registry.st_mtime <= newest_info.st_mtime) {
-    const auto parked = newest + "/" + kRegistryItem;
-    if (!Move(live, parked) || !NewRegistry(parked, live)) {
-      // Back where it was: the bottle keeps a registry whatever happened.
-      if (!Exists(live) && Exists(parked)) Move(parked, live);
-      *message = Why("The Windows registry could not be kept apart for each account.");
-      return false;
-    }
-    Log("account saves registry given to the account that played last");
   }
   state->registry = true;
   if (!Save(set.state_root, *state)) {
