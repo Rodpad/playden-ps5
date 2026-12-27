@@ -622,8 +622,8 @@ int main(int argc, char** argv) {
             options->data_directory.string(), [log_directory](const std::string& diagnostic) {
                 playden::app::AppendLogLine(log_directory, "storage.log", diagnostic);
             }, session_vault.get());
-        // Off: a session.v1 left from before is deleted unread.
-        if (!stay_signed_in) (void)sessions->Clear();
+        // Off: sign-ins left from before are deleted unread.
+        if (!stay_signed_in) (void)sessions->ForgetAll();
         owned_library = std::make_unique<playden::steam::LibraryClient>(PLAYDEN_HOMEBREW_CA_BUNDLE);
         library_sessions = std::make_unique<playden::LocalSessionRepository>(options->data_directory.string(), playden::LocalSessionRepository::DiagnosticReport{}, session_vault.get());
         library_storage = std::make_unique<playden::Storage>(options->data_directory.string());

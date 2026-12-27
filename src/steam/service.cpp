@@ -62,13 +62,13 @@ SteamService::~SteamService() {
     if (cancel_) cancel_->store(true);
     // A requested sign-out must still clear storage during orderly shutdown.
     pending_.erase(std::remove_if(pending_.begin(), pending_.end(),
-        [](const Job& job) { return job.operation != Operation::kClear; }), pending_.end());
+        Replaceable), pending_.end());
   }
   wake_.notify_all();
   worker_.join();
 }
 
-RequestId SteamService::Submit(Operation operation, std::shared_ptr<Credentials> credentials) {
+RequestId SteamService::Submit(Operation operation, std::shared_ptr<Credentials> credentials, std::uint64_t steam_id) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (guard_code_) ZeroizeSecret(*guard_code_);
   guard_code_.reset();
@@ -84,9 +84,9 @@ RequestId SteamService::Submit(Operation operation, std::shared_ptr<Credentials>
   } else {
     // Retain a sign-out barrier even when another command replaces pending work.
     pending_.erase(std::remove_if(pending_.begin(), pending_.end(),
-        [](const Job& job) { return job.operation != Operation::kClear; }), pending_.end());
+        Replaceable), pending_.end());
   }
-  pending_.push_back({operation, request_, generation_, cancel_, std::move(credentials)});
+  pending_.push_back({operation, request_, generation_, cancel_, std::move(credentials), steam_id});
   wake_.notify_one();
   return request_;
 }
@@ -108,6 +108,7 @@ void SteamService::SubmitGuardCode(std::string code) {
   ZeroizeSecret(code);
 }
 void SteamService::SignOut() { Submit(Operation::kClear); }
+void SteamService::SwitchAccount(std::uint64_t steam_id) { Submit(Operation::kSwitch, nullptr, steam_id); }
 
 void SteamService::Cancel(RequestId request) {
   std::lock_guard<std::mutex> lock(mutex_);
@@ -119,7 +120,7 @@ void SteamService::Cancel(RequestId request) {
   if (guard_code_) ZeroizeSecret(*guard_code_);
   guard_code_.reset();
   pending_.erase(std::remove_if(pending_.begin(), pending_.end(),
-      [](const Job& job) { return job.operation != Operation::kClear; }), pending_.end());
+      Replaceable), pending_.end());
   SteamEvent event;
   event.kind = SteamEventKind::kCanceled;
   event.request_id = request;
@@ -139,6 +140,7 @@ void SteamService::Log(const Job& job, const std::string& line) const {
   const char* operation = job.operation == Operation::kBegin       ? "qr"
                           : job.operation == Operation::kRestore     ? "restore"
                           : job.operation == Operation::kCredentials ? "password"
+                          : job.operation == Operation::kSwitch      ? "switch"
                                                                      : "sign-out";
   log_("request=" + std::to_string(job.request) + " op=" + operation + " " + line);
 }
@@ -148,6 +150,9 @@ void SteamService::Emit(const Job& job, SteamEvent event) {
   if (event.error != AuthError::kNone) line += std::string(" error=") + ErrorName(event.error);
   if (event.kind == SteamEventKind::kAwaitingApproval || event.kind == SteamEventKind::kCodeRejected)
     line += event.code_allowed ? " code_allowed=1" : " code_allowed=0";
+  if (event.kind == SteamEventKind::kAuthenticated || event.kind == SteamEventKind::kOfflineSession ||
+      event.kind == SteamEventKind::kSignedOut || event.kind == SteamEventKind::kFailure)
+    if (const auto saved = repository_.SavedAccounts(); saved.ok()) event.saved_accounts = saved.value();
   bool delivered = false;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -204,6 +209,22 @@ void SteamService::Execute(const Job& job) {
       std::lock_guard<std::mutex> lock(mutex_);
       restore_blocked_ = false;
     }
+    SteamEvent event;
+    event.kind = SteamEventKind::kSignedOut;
+    Emit(job, std::move(event));
+    return;
+  }
+  if (job.operation == Operation::kSwitch) {
+    bool blocked;
+    { std::lock_guard<std::mutex> lock(mutex_); blocked = restore_blocked_; }
+    // A sign-in Steam revoked, or one whose sign-out failed, is not worth keeping: it goes first.
+    if ((blocked || revocation_cleanup_pending_) && !repository_.Clear().ok()) {
+      Emit(job, Failure(AuthError::kPersistence));
+      return;
+    }
+    revocation_cleanup_pending_ = false;
+    { std::lock_guard<std::mutex> lock(mutex_); restore_blocked_ = false; }
+    if (!repository_.Switch(job.steam_id).ok()) { Emit(job, Failure(AuthError::kPersistence)); return; }
     SteamEvent event;
     event.kind = SteamEventKind::kSignedOut;
     Emit(job, std::move(event));
@@ -317,6 +338,11 @@ void SteamService::Execute(const Job& job) {
     std::lock_guard<std::mutex> lock(mutex_);
     stale = job.generation != generation_;
     if (!stale && saved.ok()) restore_blocked_ = false;
+  }
+  if (stale && job.operation == Operation::kRestore) {
+    // The same account's sign-in, renewed: what replaced the restore (a sign-out, a switch) decides what becomes of it.
+    Log(job, std::string("session saved=") + (saved.ok() ? "1" : "0") + " dropped=superseded");
+    return;
   }
   if (stale) {
     const auto cleared = repository_.Clear();

@@ -313,7 +313,7 @@ void FailedClearDoesNotSwitch() {
   assert(backend.calls==0 && repo.Load().value() && !model.state().account().error.empty());
   assert(model.state().account().id=="12345" && model.state().account().display_name=="Synthetic account");
   assert(model.state().navigation.route==Route::Settings);
-  assert(model.view().subtitle.find("Sign-out failed")!=std::string::npos);
+  assert(model.view().subtitle.find("couldn't switch accounts")!=std::string::npos);
   assert(std::none_of(model.view().rows.begin(),model.view().rows.end(),[](const ViewRow& row){return row.action=="qr-retry";}));
   repo.fail_clear=false;
   SignOut(model); controller.Tick();
@@ -549,7 +549,8 @@ void RepeatedClearPreservesFirstIntent() {
     controller.Tick();
     Wait(controller,[&]{return switching ? !model.state().account().challenge_url.empty()
                                         : model.state().account().authentication==AuthState::SignedOut;});
-    assert(repo.clears==1 && !cache.value && backend.calls==(switching?1:0));
+    // Signing out forgets the saved library; switching keeps it for when the account comes back.
+    assert(repo.clears==1 && cache.value.has_value()==switching && backend.calls==(switching?1:0));
   }
 }
 void ShutdownClearsLibraryBeforeSession() {
@@ -1498,6 +1499,97 @@ void StaySignedInOffKeepsTheTokenInMemory() {
   }
   std::filesystem::remove_all(root);
 }
+// Switch account keeps the sign-in it leaves: going back to an account that signed in before asks for nothing.
+void SwitchingBackNeedsNoSignIn() {
+  const auto root=std::filesystem::temp_directory_path()/("playden-switch-"+std::to_string(getpid()));
+  std::filesystem::remove_all(root); std::filesystem::create_directories(root);
+  const StoredSession second{67890,"Second account","second-refresh-secret","second-access-secret",{}};
+  const auto rows=[](Simulation& model,const std::string& action) {
+    const auto& all=model.view().rows;
+    return std::count_if(all.begin(),all.end(),[&](const ViewRow& row){return row.action==action;});
+  };
+  {
+    LocalSessionRepository repo(root.string());
+    assert(repo.Save(second).ok());
+    CacheFixture cache; Backend backend; LibraryBackendFixture library_backend;
+    LibraryService library_service(library_backend,repo,&cache);
+    Simulation model({}, {},ModelMode::Live);
+    Controller controller(model,backend,repo,&library_service);
+    const auto signed_in=[&](const char* id) {
+      return [&model,id]{return model.state().account().authentication==AuthState::SignedIn && model.state().account().id==id &&
+                                !model.state().library_loading && model.state().games.size()==1;};
+    };
+    Wait(controller,signed_in("67890"));
+    assert(model.state().saved_accounts.empty());
+    // The first switch signs in to a new account, and says the other one stays signed in.
+    OpenSettings(model); Choose(model,"account"); Choose(model,"account-switch");
+    assert(model.state().navigation.modals.back().body.find("stays signed in")!=std::string::npos);
+    Choose(model,"confirm-destructive");
+    Wait(controller,[&]{return !model.state().account().challenge_url.empty();});
+    assert(model.state().saved_accounts.size()==1 && rows(model,"signin-saved")==1);
+    backend.approve=true;
+    Wait(controller,signed_in("12345"));
+    assert(backend.calls==1);
+    // Back: chosen from the list, with no QR code and no password.
+    OpenSettings(model); Choose(model,"account"); Choose(model,"account-switch");
+    assert(model.state().navigation.modals.back().id=="saved-accounts" && rows(model,"account-new")==1);
+    const auto& listed=model.view().rows;
+    assert(std::any_of(listed.begin(),listed.end(),[](const ViewRow& row){
+      return row.action=="account-use:67890" && row.title=="Second account";}));
+    Choose(model,"account-use:67890");
+    assert(model.state().navigation.modals.empty() && model.state().account().authentication==AuthState::SigningOut);
+    Wait(controller,signed_in("67890"));
+    assert(backend.calls==1 && backend.credential_calls==0 && cache.value);
+    assert(repo.Load().value()->refresh_token==second.refresh_token);
+    assert(model.state().saved_accounts.size()==1 && model.state().saved_accounts.front().id=="12345");
+    // Steam out of reach: the switch still works, with the account's saved library.
+    backend.error=AuthError::kNetwork;
+    OpenSettings(model); Choose(model,"account"); Choose(model,"account-switch"); Choose(model,"account-use:12345");
+    Wait(controller,[&]{return model.state().account().authentication==AuthState::Offline;});
+    assert(model.state().account().id=="12345" && backend.calls==1);
+    backend.error=AuthError::kNone;
+    // A sign-out forgets only the account it leaves; the welcome screen offers the other one.
+    SignOut(model);
+    Wait(controller,[&]{return model.state().account().authentication==AuthState::SignedOut;});
+    assert(!repo.Load().value() && model.state().saved_accounts.size()==1 && model.state().saved_accounts.front().id=="67890");
+    assert(model.state().navigation.route==Route::Startup);
+    // The sign-in screen offers it too, over the QR code that is showing.
+    backend.approve=false;
+    Connect(model); Wait(controller,[&]{return !model.state().account().challenge_url.empty();});
+    Choose(model,"signin-saved"); assert(rows(model,"account-new")==0);
+    Choose(model,"account-use:67890");
+    Wait(controller,signed_in("67890"));
+    assert(model.state().saved_accounts.empty() && repo.Load().value()->steam_id==67890);
+    controller.Shutdown();
+  }
+  {
+    // Steam ended a kept sign-in: it is dropped, and a new sign-in starts. The account left stays in the list.
+    LocalSessionRepository repo(root.string());
+    assert(repo.Save(Session()).ok());
+    Backend backend; Simulation model({}, {},ModelMode::Live);
+    Controller controller(model,backend,repo);
+    Wait(controller,[&]{return model.state().account().authentication==AuthState::SignedIn;});
+    backend.error=AuthError::kCredentialsRevoked;
+    OpenSettings(model); Choose(model,"account"); Choose(model,"account-switch"); Choose(model,"account-use:67890");
+    Wait(controller,[&]{return !model.state().account().challenge_url.empty();});
+    assert(backend.calls==1 && !repo.Load().value());
+    assert(model.state().saved_accounts.size()==1 && model.state().saved_accounts.front().id=="12345");
+    controller.Shutdown();
+  }
+  {
+    // Chosen just before Playden closes: the next start signs in to the chosen account.
+    LocalSessionRepository repo(root.string());
+    assert(repo.Save(second).ok());
+    assert(repo.Switch(12345).ok());
+    Backend backend; Simulation model({}, {},ModelMode::Live);
+    Controller controller(model,backend,repo);
+    Wait(controller,[&]{return model.state().account().authentication==AuthState::SignedIn;});
+    OpenSettings(model); Choose(model,"account"); Choose(model,"account-switch"); Choose(model,"account-use:67890");
+    controller.Shutdown();
+    assert(repo.Load().value()->steam_id==67890 && repo.SavedAccounts().value().size()==1);
+  }
+  std::filesystem::remove_all(root);
+}
 // Friends tab › Appear invisible: the controller passes the choice on (to Playden's Steam session through the host)
 // once, then again only when it changes, as when the saved choice loads.
 void SteamPersonaFollowsThePreference() {
@@ -1696,4 +1788,4 @@ void SteamRestoreShowsTheSavedLibrary() {
     assert(!has(model) && library_backend.calls==0 && !model.state().library_offline);
   }
 }
-int main() { SteamRestoreShowsTheSavedLibrary(); OtherStoreRestoreShowsTheSavedLibrary(); OtherStoreFailedRestoreKeepsTheGames(); GogSignInFromTheTv(); GogSignInExpires(); GogSignInUnavailable(); GogSignOutClearsTheLibrary(); RefreshWithoutSteamRefreshesGog(); OtherStoreDetailsReachTheModel(); OtherStorePageAskedAgainAfterItsLibrary(); OtherStorePageAsksNothingAfterBack(); SteamSignOutKeepsOtherStoresLaunches(); OtherStoreAccountRestoresBesideSteam(); OtherStoreSignOutLeavesSteam(); OtherStoreExpiryKeepsTheScreen(); SteamPersonaFollowsThePreference(); StaySignedInOffKeepsTheTokenInMemory(); TitleNamesCarryTheirStore(); NoSteamSessionWithOtherGamesOpensHome(); FailedRestoreWithOtherGamesOpensHome(); OtherRestoreFailuresWithOtherGamesOpenHome(); SteamSignOutKeepsOtherGames(); PasswordSignInWithGuardCode(); PasswordFailuresAndCancel(); SlowLicenseCheckShowsAfterAFewSeconds(); CanceledStorageRetryKeepsSavedSessionIntent(); RevokedSessionCleanupRetriesAfterStorageRecovery(); StorageFailureKeepsVisibleAccount(); StorageFailureRetriesSavedSession(); ChallengeAndCancel(); AuthenticationRestoreAndSignOut(); FailedClearDoesNotSwitch(); SignInAgainKeepsTheAccount(); ExitHonorsClearWithoutStartingNewQr(); StorageFailureAndRevocation(); ConnectedLibraryAndOfflineRestart(); LicenseChangesRefreshTheLibrary(); OfflineRefreshFromTheLibraryReconnects(); ShutdownClearsLibraryBeforeSession(); RepeatedClearPreservesFirstIntent(); }
+int main() { SwitchingBackNeedsNoSignIn(); SteamRestoreShowsTheSavedLibrary(); OtherStoreRestoreShowsTheSavedLibrary(); OtherStoreFailedRestoreKeepsTheGames(); GogSignInFromTheTv(); GogSignInExpires(); GogSignInUnavailable(); GogSignOutClearsTheLibrary(); RefreshWithoutSteamRefreshesGog(); OtherStoreDetailsReachTheModel(); OtherStorePageAskedAgainAfterItsLibrary(); OtherStorePageAsksNothingAfterBack(); SteamSignOutKeepsOtherStoresLaunches(); OtherStoreAccountRestoresBesideSteam(); OtherStoreSignOutLeavesSteam(); OtherStoreExpiryKeepsTheScreen(); SteamPersonaFollowsThePreference(); StaySignedInOffKeepsTheTokenInMemory(); TitleNamesCarryTheirStore(); NoSteamSessionWithOtherGamesOpensHome(); FailedRestoreWithOtherGamesOpensHome(); OtherRestoreFailuresWithOtherGamesOpenHome(); SteamSignOutKeepsOtherGames(); PasswordSignInWithGuardCode(); PasswordFailuresAndCancel(); SlowLicenseCheckShowsAfterAFewSeconds(); CanceledStorageRetryKeepsSavedSessionIntent(); RevokedSessionCleanupRetriesAfterStorageRecovery(); StorageFailureKeepsVisibleAccount(); StorageFailureRetriesSavedSession(); ChallengeAndCancel(); AuthenticationRestoreAndSignOut(); FailedClearDoesNotSwitch(); SignInAgainKeepsTheAccount(); ExitHonorsClearWithoutStartingNewQr(); StorageFailureAndRevocation(); ConnectedLibraryAndOfflineRestart(); LicenseChangesRefreshTheLibrary(); OfflineRefreshFromTheLibraryReconnects(); ShutdownClearsLibraryBeforeSession(); RepeatedClearPreservesFirstIntent(); }

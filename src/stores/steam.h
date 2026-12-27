@@ -25,6 +25,7 @@ class SteamAccount final : public StoreAccount {
   void Cancel(std::uint64_t request) override { if (service_) service_->Cancel(request); }
   void SignOut() override { if (service_) service_->SignOut(); }
 
+  void SwitchAccount(std::uint64_t steam_id) { if (service_) service_->SwitchAccount(steam_id); }
   steam::RequestId BeginQrSignIn() { return service_ ? service_->BeginQrSignIn() : 0; }
   steam::RequestId BeginCredentialSignIn(std::string account_name, std::string password) {
     if (!service_) {

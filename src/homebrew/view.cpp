@@ -1429,11 +1429,11 @@ class Render::Impl
         const bool storage_full = state.account().authentication == AuthState::Failed && state.account().storage_full;
         section_label(storage_full ? "Console storage" : "Connect Steam", 96.0F, 78.0F);
         draw_title(view, 96.0F, 272.0F, 720.0F);
-        // Four buttons fit above the footer; a fifth (the password form) lifts the column by one.
+        // Four buttons fit above the footer; each one more (the password form, saved accounts) lifts the column by one.
         const auto buttons = std::count_if(view.rows.begin(), view.rows.end(), [](const ViewRow &row) {
             return row.kind == RowKind::Action || row.kind == RowKind::Toggle;
         });
-        draw_actions(view, 96.0F, buttons > 4 ? 514.0F : 594.0F, 540.0F);
+        draw_actions(view, 96.0F, 594.0F - 80.0F * static_cast<float>(std::max<std::ptrdiff_t>(buttons - 4, 0)), 540.0F);
         constexpr float qr_x = 1116.0F;
         constexpr float qr_y = 224.0F;
         constexpr int qr_side = 430;
@@ -4981,7 +4981,7 @@ class Render::Impl
         if (!view.subtitle.empty())
             subtitle_bottom = ui::paragraph(overlay_, fonts_.regular, view.subtitle, panel.x + 48.0F,
                           (view.facts.empty() || stacked ? 190.0F : 160.0F + facts_height + 32.0F) + drop, 23.0F,
-                          panel.w - 96.0F, 32.0F, kSecondary, view.surface == "install" ? (view.facts.empty() ? 6 : 2) : 3);
+                          panel.w - 96.0F, 32.0F, kSecondary, view.surface == "install" ? (view.facts.empty() ? 6 : 2) : view.surface == "saved-accounts" ? 6 : 3);
         float stacked_bottom = 0.0F;
         if (stacked)
             stacked_bottom = draw_stacked_facts(view.facts, {panel.x + 32.0F, std::max(subtitle_bottom, 190.0F + drop) - 4.0F,
@@ -5007,8 +5007,9 @@ class Render::Impl
         {
             // Below the facts and a two-line message; six rows, the most an install sheet has, still fit.
             float rows_top = view.surface != "install" ? 292.0F : view.facts.empty() ? 414.0F : 444.0F;
-            // Join, Invite friends and Workshop items: the rows start under their facts and message, however long they are.
-            if (view.surface == "join-lobby" || view.surface == "invite-friends" || view.surface == "workshop-items")
+            // Join, Invite friends, Workshop items and saved accounts: the rows start under their facts and message, however long they are.
+            if (view.surface == "join-lobby" || view.surface == "invite-friends" || view.surface == "workshop-items" ||
+                view.surface == "saved-accounts")
                 rows_top = std::max(rows_top, std::max(subtitle_bottom, 160.0F + facts_height) + 36.0F - drop);
             if (notice_bottom > 0.0F)
                 rows_top = std::max(rows_top, notice_bottom + 20.0F - drop);
@@ -5583,10 +5584,10 @@ class Render::Impl
         std::string label = row.title.empty() ? row.action : row.title;
         if (row.title.empty())
             std::replace(label.begin(), label.end(), '-', ' ');
-        // A program's file name ("setup.exe") is shown as it is on the drive.
+        // A program's file name ("setup.exe") is shown as it is on the drive, and an account's name as Steam has it.
         if (!label.empty() && label.front() >= 'a' && label.front() <= 'z' && row.action.rfind("import-program-", 0) != 0 &&
             row.action.rfind("steam-program-", 0) != 0 && row.action.rfind("setup-program-", 0) != 0 &&
-            row.action.rfind("invite-friend-", 0) != 0)
+            row.action.rfind("invite-friend-", 0) != 0 && row.action.rfind("account-use:", 0) != 0)
             label.front() = static_cast<char>(label.front() - 'a' + 'A');
         return label;
     }

@@ -75,6 +75,7 @@ const std::vector<DataRoot>& DataRoots();
 inline const std::vector<std::string>& SecretFileNames() {
   static const std::vector<std::string> names{
       "session.v1",       // Steam sign-in (user/)
+      "saved-sessions.v1",  // Steam sign-ins of the other accounts (user/)
       "steam-device-id",  // Steam machine id (user/)
       "browsers.v1",      // paired browsers (user/web-access/)
       "sharing-id",       // community recipes install secret (user/community-recipes/)

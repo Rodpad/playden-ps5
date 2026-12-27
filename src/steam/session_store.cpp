@@ -8,6 +8,9 @@ namespace playden {
 namespace {
 constexpr char kPath[] = "session.v1";
 constexpr char kTemporaryPath[] = "session.v1.tmp";
+constexpr char kOthersPath[] = "saved-sessions.v1";
+constexpr char kOthersTemporaryPath[] = "saved-sessions.v1.tmp";
+constexpr std::array<std::uint8_t, 8> kOthersMagic{{'P', 'L', 'D', 'S', 'E', 'S', 'S', 'N'}};
 constexpr std::array<std::uint8_t, 8> kMagic{{'P', 'L', 'D', 'S', 'E', 'S', 'S', '1'}};
 constexpr std::uint16_t kVersion = 1;
 constexpr std::uint16_t kHasCellId = 1;
@@ -67,9 +70,8 @@ class Reader {
   }
   const Bytes& bytes_; std::size_t offset_;
 };
-}
 
-Result<void> SessionStore::Save(const StoredSession& session) const {
+Result<void> Encode(const StoredSession& session, Bytes* output) {
   if (session.steam_id == 0 || session.refresh_token.empty())
     return Invalid("required identity or refresh credential is missing");
   if (session.account_name.size() > kMaximumAccountBytes ||
@@ -87,17 +89,11 @@ Result<void> SessionStore::Save(const StoredSession& session) const {
   encoded.insert(encoded.end(), kMagic.begin(), kMagic.end()); Put16(encoded, kVersion);
   Put16(encoded, session.cell_id ? kHasCellId : 0); Put32(encoded, static_cast<std::uint32_t>(payload.size()));
   Put32(encoded, Checksum(payload.data(), payload.size())); encoded.insert(encoded.end(), payload.begin(), payload.end());
-  return storage_.WriteAtomicPrivate(kPath, encoded);
+  *output = std::move(encoded);
+  return Result<void>::Success();
 }
 
-Result<std::optional<StoredSession>> SessionStore::Load() const {
-  const auto stored = storage_.Read(kPath, kMaximumSessionBytes);
-  if (!stored.ok()) {
-    if (stored.error() == StorageError::kNotFound)
-      return Result<std::optional<StoredSession>>::Success(std::nullopt);
-    return Result<std::optional<StoredSession>>::Failure(stored.error(), stored.message());
-  }
-  const Bytes& bytes = stored.value();
+Result<std::optional<StoredSession>> Decode(const Bytes& bytes) {
   if (bytes.size() < kHeaderBytes || !std::equal(kMagic.begin(), kMagic.end(), bytes.begin()))
     return InvalidValue<std::optional<StoredSession>>("header");
   Reader header(bytes, kMagic.size()); std::uint16_t version = 0, flags = 0; std::uint32_t payload_size = 0, checksum = 0;
@@ -116,6 +112,71 @@ Result<std::optional<StoredSession>> SessionStore::Load() const {
   if (session.steam_id == 0 || session.refresh_token.empty())
     return InvalidValue<std::optional<StoredSession>>("required fields");
   return Result<std::optional<StoredSession>>::Success(std::move(session));
+}
+}  // namespace
+
+Result<void> SessionStore::Save(const StoredSession& session) const {
+  Bytes encoded;
+  const auto valid = Encode(session, &encoded);
+  return valid.ok() ? storage_.WriteAtomicPrivate(kPath, encoded) : valid;
+}
+
+Result<std::optional<StoredSession>> SessionStore::Load() const {
+  const auto stored = storage_.Read(kPath, kMaximumSessionBytes);
+  if (!stored.ok()) {
+    if (stored.error() == StorageError::kNotFound)
+      return Result<std::optional<StoredSession>>::Success(std::nullopt);
+    return Result<std::optional<StoredSession>>::Failure(stored.error(), stored.message());
+  }
+  return Decode(stored.value());
+}
+
+// The magic, the version and the count, then each session as session.v1 holds it (its own length and checksum
+// included) after its size.
+Result<void> SessionStore::SaveOthers(const std::vector<StoredSession>& sessions) const {
+  if (sessions.empty()) {
+    const auto removed = storage_.Remove(kOthersPath);
+    const auto temporary = storage_.Remove(kOthersTemporaryPath);
+    return removed.ok() ? temporary : removed;
+  }
+  const auto count = std::min(sessions.size(), kMaximumOthers);
+  Bytes encoded(kOthersMagic.begin(), kOthersMagic.end());
+  Put16(encoded, kVersion);
+  Put16(encoded, static_cast<std::uint16_t>(count));
+  for (std::size_t index = 0; index < count; ++index) {
+    Bytes one;
+    const auto valid = Encode(sessions[index], &one);
+    if (!valid.ok()) return valid;
+    Put32(encoded, static_cast<std::uint32_t>(one.size()));
+    encoded.insert(encoded.end(), one.begin(), one.end());
+  }
+  return storage_.WriteAtomicPrivate(kOthersPath, encoded);
+}
+
+Result<std::vector<StoredSession>> SessionStore::LoadOthers() const {
+  using Sessions = std::vector<StoredSession>;
+  const auto stored = storage_.Read(kOthersPath, kMaximumOthers * (kMaximumSessionBytes + 4) + kOthersMagic.size() + 4);
+  if (!stored.ok()) {
+    if (stored.error() == StorageError::kNotFound) return Result<Sessions>::Success({});
+    return Result<Sessions>::Failure(stored.error(), stored.message());
+  }
+  const Bytes& bytes = stored.value();
+  if (bytes.size() < kOthersMagic.size() || !std::equal(kOthersMagic.begin(), kOthersMagic.end(), bytes.begin()))
+    return InvalidValue<Sessions>("saved accounts header");
+  Reader reader(bytes, kOthersMagic.size());
+  std::uint16_t version = 0, count = 0;
+  if (!reader.U16(version) || !reader.U16(count) || version != kVersion || count > kMaximumOthers)
+    return InvalidValue<Sessions>("saved accounts envelope");
+  Sessions sessions;
+  for (std::uint16_t index = 0; index < count; ++index) {
+    std::string one;
+    if (!reader.String(one, kMaximumSessionBytes)) return InvalidValue<Sessions>("saved accounts entry");
+    const auto session = Decode(Bytes(one.begin(), one.end()));
+    if (!session.ok()) return Result<Sessions>::Failure(session.error(), session.message());
+    sessions.push_back(*session.value());
+  }
+  if (reader.offset() != bytes.size()) return InvalidValue<Sessions>("saved accounts length");
+  return Result<Sessions>::Success(std::move(sessions));
 }
 
 Result<void> SessionStore::Clear() const {

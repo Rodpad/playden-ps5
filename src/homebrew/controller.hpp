@@ -194,7 +194,12 @@ class Controller {
   // The sign-in screen's method changed: a QR sign-in starts, or the password form waits for input.
   void UseMethod(bool password);
   void BeginPassword();
-  void SignOut(bool switch_account);
+  // switch_account: the account's sign-in and saved library stay on the console, and `steam_id`'s kept sign-in is
+  // restored next (0: a new sign-in starts).
+  void SignOut(bool switch_account, std::uint64_t steam_id = 0);
+  void LeaveSteamAccount();
+  std::string LeaveFailure(const char* what) const;
+  void UpdateSavedAccounts(const std::vector<SavedAccount>& accounts);
   void Reauthenticate();
   // quiet: an automatic retry keeps the failure on screen instead of showing Restoring.
   void Restore(bool quiet = false);
@@ -312,6 +317,7 @@ class Controller {
   std::map<std::string, web::RedactedAccount> redacted_accounts_;
   // Keeps one store's account (removed when it has no name and no ID) and hands them all to web access and sharing.
   void SetRedactedAccount(web::RedactedAccount account);
+  void ApplyRedaction();
   std::uint64_t sharing_memory_revision_ = ~0ull;
   community::CommunityRecipeService* community_ = nullptr;
   std::shared_ptr<CommunityKeepSet> community_keep_;
@@ -579,6 +585,7 @@ class Controller {
   // results and put this one's saves in place for every game.
   std::uint64_t cloud_account_ = 0;
   bool cloud_account_changed_ = false;
+  bool place_saves_offline_ = false;  // the account changed, and no job has put its saves in place yet
   // Games whose "Enable Cloud Saves" is off: a file in the game's save state folder, read once the folder is known.
   std::set<GameId> cloud_off_;
   bool cloud_off_loaded_ = false;
@@ -637,6 +644,8 @@ class Controller {
   Phase phase_ = Phase::Idle;
   bool shut_down_ = false;  // Shutdown ran
   bool begin_after_clear_ = false;
+  bool switching_account_ = false;       // the sign-out under way keeps the sign-in (SwitchAccount)
+  std::uint64_t switch_to_account_ = 0;  // the kept sign-in restored after it; 0: a new sign-in
   // A QR sign-in for an account that is already signed in: its library and organization stay, and
   // a cancel or failure goes back to the saved sign-in.
   bool reauthenticating_ = false;

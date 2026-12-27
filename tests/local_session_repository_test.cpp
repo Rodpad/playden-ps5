@@ -101,6 +101,62 @@ int main() {
     }
     chmod(vault_root.c_str(),0700);
   }
+  // Several accounts: switching keeps each sign-in, a sign-out forgets only its own.
+  const auto ids=[](const LocalSessionRepository& from) {
+    std::vector<std::uint64_t> out;
+    const auto accounts=from.SavedAccounts();
+    for (const auto& account : accounts.value()) out.push_back(account.steam_id);
+    return out;
+  };
+  using Ids=std::vector<std::uint64_t>;
+  const auto many_root=base/"many";
+  std::filesystem::create_directories(many_root);
+  const auto others_file=many_root/"saved-sessions.v1";
+  const StoredSession third{789,"synthetic-third","synthetic-third-refresh","",{}};
+  {
+    SessionVault many_vault;
+    LocalSessionRepository many(many_root.string(),{},&many_vault);
+    assert(many.Save(session).ok() && !std::filesystem::exists(others_file));
+    assert(!many.Switch(456).ok() && many.Load().value()->steam_id==123 && "an unknown account changes nothing");
+    assert(many.Switch(0).ok() && !many.Load().value() && ids(many)==Ids{123});
+    assert(stat(others_file.c_str(),&info)==0 && (info.st_mode&0777)==0600 && "kept sign-ins are the owner's only");
+    assert(many.Save(other).ok() && ids(many)==Ids{123});
+    // Signed in over a current account: that one is kept too.
+    assert(many.Save(third).ok() && (ids(many)==Ids{456,123}));
+    assert(many.Switch(123).ok());
+    result=many.Load(); assert(result.value()->steam_id==123 && result.value()->refresh_token==session.refresh_token);
+    assert((ids(many)==Ids{789,456}));
+    // A renewed token replaces the kept one when the account is left.
+    auto renewed=session; renewed.refresh_token="synthetic-renewed";
+    assert(many.Save(renewed).ok() && many.Switch(456).ok() && many.Switch(123).ok());
+    assert(many.Load().value()->refresh_token=="synthetic-renewed");
+    assert(many.Clear().ok() && !many.Load().value() && (ids(many)==Ids{456,789}));
+    // "Stay signed in" off moves them all to memory; on writes them back.
+    assert(many.Switch(456).ok() && many.SetPersist(false).ok());
+    assert(!std::filesystem::exists(others_file) && !std::filesystem::exists(many_root/"session.v1"));
+    assert(many.Switch(789).ok() && many.Load().value()->steam_id==789 && ids(many)==Ids{456});
+    assert(!std::filesystem::exists(others_file) && !std::filesystem::exists(many_root/"session.v1"));
+    assert(many.SetPersist(true).ok() && std::filesystem::exists(others_file));
+  }
+  {
+    // A new run finds them; a damaged file is no accounts, and the current sign-in still works.
+    LocalSessionRepository many(many_root.string());
+    assert(many.Load().value()->steam_id==789 && ids(many)==Ids{456});
+    { std::ofstream damaged(others_file,std::ios::trunc); damaged << "PLDSESSN damaged"; }
+    assert(ids(many).empty() && many.Load().value()->steam_id==789);
+    assert(many.Switch(0).ok() && ids(many)==Ids{789});
+    assert(many.ForgetAll().ok() && ids(many).empty() && !std::filesystem::exists(others_file));
+  }
+  {
+    // Playden stopped between writing the kept sign-ins and the current one: the account left is still current.
+    LocalSessionRepository many(many_root.string());
+    assert(many.Save(session).ok() && many.Switch(0).ok());
+    assert(many.Save(other).ok());
+    Storage storage(many_root.string());
+    assert(SessionStore(storage).SaveOthers({other,session}).ok());
+    assert(many.Load().value()->steam_id==456 && ids(many)==Ids{123} && "the current account is not one to switch to");
+    assert(many.Clear().ok() && ids(many)==Ids{123} && "a sign-out leaves no older sign-in of the account");
+  }
   // Many workers read and write the shared vault at once.
   std::atomic<bool> go{false};
   std::atomic<int> bad_loads{0};

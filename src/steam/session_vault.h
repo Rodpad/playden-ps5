@@ -3,6 +3,8 @@
 #include "steam/session_store.h"
 #include <mutex>
 #include <optional>
+#include <utility>
+#include <vector>
 
 namespace playden {
 // "Stay signed in", shared by every LocalSessionRepository of a run. Off, the Steam session lives
@@ -11,7 +13,7 @@ namespace playden {
 class SessionVault {
  public:
   explicit SessionVault(bool persist = true) : persist_(persist) {}
-  ~SessionVault() { Drop(); }
+  ~SessionVault() { Drop(); KeepOthers({}); }
   SessionVault(const SessionVault&) = delete;
   SessionVault& operator=(const SessionVault&) = delete;
   bool persist() const {
@@ -32,8 +34,16 @@ class SessionVault {
     steam::ZeroizeSecret(session_->access_token);
     session_.reset();
   }
+  void KeepOthers(std::vector<StoredSession> others) {
+    for (auto& session : others_) {
+      steam::ZeroizeSecret(session.refresh_token);
+      steam::ZeroizeSecret(session.access_token);
+    }
+    others_ = std::move(others);
+  }
   mutable std::mutex mutex_;
   bool persist_;
   std::optional<StoredSession> session_;
+  std::vector<StoredSession> others_;  // the other accounts' kept sign-ins, the last used first
 };
 }
