@@ -2632,7 +2632,7 @@ void usb_ethernet_setting() {
     model.UpdateAccount({AuthState::SignedIn, "123", "Synthetic", {}, {}, true});
     model.action("l1");
     check(model.state().navigation.route == Route::Settings, "Settings opens");
-    // USB ethernet adapter: only where an adapter can be driven (the PS5 app reports one), off by default.
+    // USB ethernet adapter: only where an adapter can be driven (the PS5 app reports one), on by default.
     check(!find_row(model, "settings-usb-ethernet"), "no adapter row on a host that can't drive one");
     using playden::homebrew::LiveUsbEthernet;
     const auto text = [&](LiveUsbEthernet usb) {
@@ -2641,14 +2641,17 @@ void usb_ethernet_setting() {
     };
     model.ApplyLiveUsbEthernet({});
     const auto* usb = find_row(model, "settings-usb-ethernet");
-    check(usb && usb->section == "Downloads" && usb->title == "USB ethernet adapter" && !usb->selected &&
-              !model.ExportPreferences().usb_ethernet,
-          "the adapter is off by default");
-    check(usb->subtitle == "Downloads games through a 2.5, 5 or 10 Gb USB adapter. Experimental.",
+    check(usb && usb->section == "Downloads" && usb->title == "USB ethernet adapter" && usb->selected &&
+              model.ExportPreferences().usb_ethernet,
+          "the adapter is on by default");
+    activate(model, "settings-usb-ethernet");
+    usb = find_row(model, "settings-usb-ethernet");
+    check(!usb->selected && !model.ExportPreferences().usb_ethernet, "the toggle turns the adapter off");
+    check(usb->subtitle == "Off. Turn it on to download games through a 2.5, 5 or 10 Gb USB adapter.",
           "off, the row says what it is for");
     activate(model, "settings-usb-ethernet");
     check(find_row(model, "settings-usb-ethernet")->selected && model.ExportPreferences().usb_ethernet,
-          "the toggle turns the adapter on");
+          "and on again");
     check(text({}) == "Starting the adapter. Downloads use the PS5's own network.", "starting");
     check(text({"none"}) == "No supported adapter found. It needs a Realtek RTL8156B, RTL8157 or RTL8159 chip.",
           "no adapter");

@@ -15,8 +15,8 @@ namespace {
 constexpr char kPreferencesPath[] = "preferences.conf";
 // Present once automatic Cloud saves were turned on for this console (PreferencesStore::Load).
 constexpr char kCloudSavesOnPath[] = "cloud-saves-on.v1";
-// Present while downloads may use a USB Ethernet adapter (Preferences::usb_ethernet).
-constexpr char kUsbEthernetPath[] = "usb-ethernet-on.v1";
+// Present once the USB Ethernet adapter was turned off (Preferences::usb_ethernet is on without it).
+constexpr char kUsbEthernetOffPath[] = "usb-ethernet-off.v1";
 constexpr char kDamagedPreferencesPath[] = "preferences.conf.damaged";
 
 std::string ToString(const Bytes& bytes) {
@@ -131,7 +131,7 @@ PreferencesStore::PreferencesStore(Storage& storage) : storage_(storage) {}
 
 PreferencesLoadResult PreferencesStore::Load() const {
   auto result = LoadFile();
-  result.preferences.usb_ethernet = storage_.Read(kUsbEthernetPath).ok();
+  result.preferences.usb_ethernet = !storage_.Read(kUsbEthernetOffPath).ok();
   // Automatic Cloud saves are on unless the player turned them off in this version or a later one: the file beside the
   // preferences says the switch was made. A file that can't be read keeps its own diagnostics and is not written over.
   const bool usable = result.status == PreferencesLoadStatus::kLoaded || result.status == PreferencesLoadStatus::kDefaultMissing;
@@ -307,10 +307,10 @@ Result<void> PreferencesStore::Save(const Preferences& preferences) const {
                            "\nsteam_online_notice=" + (preferences.steam_online_notice ? "1" : "0") +
                            (nightly ? "\nnightly_updates=1" : "") + "\n";
   const auto written = storage_.WriteAtomic(kPreferencesPath, Bytes(text.begin(), text.end()));
-  if (written.ok() && storage_.Read(kUsbEthernetPath).ok() != preferences.usb_ethernet) {
-    const std::string on = "1\n";
-    const auto kept = preferences.usb_ethernet ? storage_.WriteAtomic(kUsbEthernetPath, Bytes(on.begin(), on.end()))
-                                               : storage_.Remove(kUsbEthernetPath);
+  if (written.ok() && storage_.Read(kUsbEthernetOffPath).ok() == preferences.usb_ethernet) {
+    const std::string off = "1\n";
+    const auto kept = preferences.usb_ethernet ? storage_.Remove(kUsbEthernetOffPath)
+                                               : storage_.WriteAtomic(kUsbEthernetOffPath, Bytes(off.begin(), off.end()));
     if (!kept.ok()) return kept;
   }
   // What is saved from here on is the player's own choice.

@@ -24,6 +24,7 @@ struct adapter {
     int original_index, ecm_index, active_index;
     uint16_t product;
     int unusable;                       /* set by `run`: the adapter is not one this can drive */
+    int yielded;                        /* set by `run`: another program drives it now, so it is left as it is */
     unsigned data_iface;                /* what the end of the run puts back */
     struct ncm_function ecm;
 };

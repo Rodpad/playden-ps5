@@ -324,7 +324,7 @@ int adapter_main(void (*run)(struct adapter *adapter), int (*keep_looking)(void)
         return ADAPTER_NONE;
     }
     run(&a);
-    if (a.fd >= 0 && !adapter_gone) {
+    if (a.fd >= 0 && !adapter_gone && !a.yielded) {
         if (set_alternate(&a, a.data_iface, 0) != 0) say("alternate 0 not restored");
         if (a.original_index != UNCONFIGURED && a.active_index != a.original_index && set_config(&a, a.original_index) != 0)
             say("configuration not restored: replug the adapter");
