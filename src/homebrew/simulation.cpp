@@ -296,7 +296,7 @@ std::string link_speed_text(unsigned mbps) {
 // Settings › Downloads › USB ethernet adapter: what the adapter is doing, under its switch.
 std::string usb_ethernet_text(bool on, const LiveUsbEthernet& usb) {
     const std::string own = " Downloads use the PS5's own network.";
-    if (!on) return "Downloads games through a 2.5, 5 or 10 Gb USB adapter. Experimental.";
+    if (!on) return "Off. Turn it on to download games through a 2.5, 5 or 10 Gb USB adapter.";
     const auto& state = usb.state;
     if (state == "none") return "No supported adapter found. It needs a Realtek RTL8156B, RTL8157 or RTL8159 chip.";
     if (state == "unsupported")

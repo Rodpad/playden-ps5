@@ -1346,7 +1346,7 @@ struct State {
     // The language games are downloaded in, as Steam names its depot languages ("german").
     std::string content_language{playden::steam::kDefaultContentLanguage};
     bool downloads_slow_network = false;  // 8 download pieces at a time instead of 4 (Settings › Downloads)
-    bool usb_ethernet = false;  // downloads through a USB Ethernet adapter (Settings › Downloads)
+    bool usb_ethernet = true;  // downloads through a USB Ethernet adapter when there is one (Settings › Downloads)
     // Empty: Steam default (Steam's order); kFastestDownloadServer: Fastest (raced at each download); otherwise
     // the chosen provider's stable identifier.
     std::string download_server;

@@ -78,8 +78,9 @@ struct Preferences {
   bool steam_online_notice = true;
   bool nightly_updates = false;  // see beta_updates
   // Settings › Downloads › USB ethernet adapter: game downloads go through one (platform/ps5/usb_ethernet.h). Kept in
-  // a file of its own, so preferences.conf stays one that other Playden builds read.
-  bool usb_ethernet = false;
+  // a file of its own, so preferences.conf stays one that other Playden builds read. On unless turned off: without a
+  // supported adapter it changes nothing.
+  bool usb_ethernet = true;
 };
 
 enum class PreferencesLoadStatus {

@@ -2,7 +2,7 @@
 
 Playden can download games through a 2.5, 5 or 10 Gb USB ethernet adapter instead of the PS5's own network. The PS5's
 ethernet port is 1 Gb, so this helps when your internet connection is faster than that, or when the PS5 is on Wi-Fi.
-It is **experimental** and off by default.
+It is **experimental**. The setting is on by default and does nothing until a supported adapter is plugged in.
 
 ## What you need
 
@@ -16,15 +16,17 @@ It is **experimental** and off by default.
 
 ## Use it
 
-Turn on Settings › Downloads › **USB ethernet adapter**. The row then says what the adapter is doing: its chip, link
+Plug the adapter in. Settings › Downloads › **USB ethernet adapter** is on unless you turned it off, and the row says what the adapter is doing: its chip, link
 speed and address once it is in use, or what is missing. Downloads from Steam, GOG, Epic and EA go through it. Sign-ins,
 the library, cloud saves, artwork, updates and web access stay on the PS5's own network.
 
 Whenever the adapter can't carry a download (no cable, no address, a network without internet, the adapter unplugged),
 that download goes over the PS5's own network instead, and nothing has to be restarted.
 
-Turn the setting off before you use PS5Upload's own USB ethernet: only one program can drive the adapter. While
-PS5Upload has it, Playden says so and leaves it alone.
+Only one program can drive the adapter. When PS5Upload's own USB ethernet is started, Playden lets go of the adapter
+within a second, says "PS5Upload is using the adapter" and downloads over the PS5's own network until PS5Upload's USB
+ethernet is stopped. If PS5Upload's doesn't come up while Playden is open, start it once more, or turn Playden's setting
+off first. Without an adapter, or with one Playden can't drive, the row says so and nothing else changes.
 
 ## Known limits
 

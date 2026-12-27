@@ -230,6 +230,8 @@ static int ps5upload_has_it(void)
     return taken;
 }
 
+static int g_yielded;
+
 static int silent(void)
 {
     int result;
@@ -370,10 +372,15 @@ static void run_network(void)
         }
         perf_tick(now);
         if (silent()) stop_for("no word from Playden");
+        /* PS5Upload's own adapter daemon was started: the adapter is its from here. */
+        if (ps5upload_has_it()) {
+            g_yielded = 1;
+            break;
+        }
         usleep(TICK_MS * 1000);
     }
-    say("serving ended: %s", vnd_gone() ? "the adapter was lost" : g_stop_why);
-    set_state(USBNET_ST_STOPPING, "");
+    say("serving ended: %s", g_yielded ? "PS5Upload takes the adapter" : vnd_gone() ? "the adapter was lost" : g_stop_why);
+    set_state(g_yielded ? USBNET_ST_BUSY : USBNET_ST_STOPPING, "");
     checkpoint();
     proxy_set_open(0);
     proxy_stop();
@@ -486,7 +493,9 @@ static void run(struct adapter *a)
         set_state(USBNET_ST_FAILED, "Its USB transfers could not be opened.");
     }
     memset(mac, 0, sizeof mac);
-    vnd_regs_stop();
+    /* PS5Upload is bringing the chip up by now: it is not stopped under it. */
+    if (g_yielded) a->yielded = 1;
+    else vnd_regs_stop();
     vnd_close();
 }
 
@@ -519,7 +528,7 @@ int main(void)
     proxy_set_down_hook(on_rest);
     checkpoint();
     (void)adapter_main(run, keep_looking);
-    if (adapter_gone || vnd_gone()) set_state(USBNET_ST_FAILED, "It stopped answering. Unplug it and plug it back in.");
+    if (!g_yielded && (adapter_gone || vnd_gone())) set_state(USBNET_ST_FAILED, "It stopped answering. Unplug it and plug it back in.");
     say("adapter run over: %s %s", g.state, g.detail);
     checkpoint();
     ended = mono_ms();

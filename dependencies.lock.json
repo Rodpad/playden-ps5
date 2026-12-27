@@ -25,7 +25,7 @@
     "source": "tools/title-remover/main.c; build with scripts/build-title-remover.sh (reproducible; sent by Playden to the payload loader on 127.0.0.1:9021)"
   },
   "usb_ethernet": {
-    "sha256": "207de18077e72caca1eb86aa549674a6ac58e21ca64b16b12aa8fec4eae73943",
+    "sha256": "c32c1465d7eaee39417743e77fbc59270559a363e1697fcc3ca2976d87462220",
     "payload_sdk": "ps5_payload_sdk",
     "lwip_revision": "77dcd25a72509eb83f72b033d219b1d40cd8eb95",
     "source": "tools/usb-ethernet with the third_party/lwip submodule (https://github.com/lwip-tcpip/lwip.git at lwip_revision); build with scripts/build-usb-ethernet.sh (reproducible; sent by Playden to the payload loader on 127.0.0.1:9021 while Settings > Downloads > USB ethernet adapter is on)"
