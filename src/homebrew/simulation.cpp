@@ -324,6 +324,7 @@ std::string usb_ethernet_text(bool on, const LiveUsbEthernet& usb) {
         std::string parts;
         for (const auto& part : {link_speed_text(usb.link_mbps), usb.ip})
             if (!part.empty()) parts += (parts.empty() ? "" : ", ") + part;
+        if (usb.shared) return (parts.empty() ? text : text + ": " + parts) + ". Shared with PS5Upload.";
         return parts.empty() ? text + "." : text + ": " + parts;
     }
     // off (not picked up yet), launching, starting, stopping

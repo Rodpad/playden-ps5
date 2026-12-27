@@ -2686,6 +2686,9 @@ void usb_ethernet_setting() {
           "in use, with the chip, the link speed and the address");
     check(text({"ready", "", "RTL8156B", "0bda:8156", 2500, "10.0.0.7"}) == "Using the RTL8156B adapter: 2.5 Gb, 10.0.0.7",
           "2.5 Gb");
+    check(text({"ready", "", "RTL8156B", "0bda:8156", 2500, "10.0.0.7", false, true}) ==
+              "Using the RTL8156B adapter: 2.5 Gb, 10.0.0.7. Shared with PS5Upload.",
+          "PS5Upload is served on the same adapter");
     check(text({"ready", "", "RTL8156B", "0bda:8156", 100, "10.0.0.7"}) == "Using the RTL8156B adapter: 100 Mb, 10.0.0.7",
           "a slow link says so");
     check(text({"ready", "", "RTL8157", "0bda:8157", 5000, "192.168.1.40", true}) ==

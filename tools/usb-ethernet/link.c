@@ -2,8 +2,20 @@
  * From PS5Upload's payload/usbnet/link.c. See link.h. */
 #include "link.h"
 
-#include "rtl.h"
+#include "fwd.h"
 #include "protocol.h"
+#include "rtl.h"
+
+#include <stdio.h>
+
+size_t fwd_proxy_line(char *out, size_t cap, uint32_t client, uint16_t client_port, const char *server, uint16_t port)
+{
+    const unsigned char *c = (const unsigned char *)&client; /* network order */
+    int n = snprintf(out, cap, "PROXY TCP4 %u.%u.%u.%u %s %u %u\r\n", c[0], c[1], c[2], c[3], server, (unsigned)client_port,
+                     (unsigned)port);
+
+    return n > 0 && (size_t)n < cap && (size_t)n <= USBNET_PROXY_LINE_MAX ? (size_t)n : 0;
+}
 
 int usbn_link_phy(struct usbn_link *s, int read_ok, uint16_t status)
 {

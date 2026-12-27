@@ -24,6 +24,7 @@ struct UsbEthernetStatus {
   std::string usb_id;  // "0bda:8157"; empty when there is none
   unsigned link_mbps = 0;
   std::string ip;
+  bool shared = false;  // PS5Upload is served on the same adapter
 };
 
 // The daemon's answer to "status"; nullopt when it is not whole or from another protocol version.

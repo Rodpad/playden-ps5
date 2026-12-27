@@ -64,7 +64,9 @@ void Parsing() {
   const auto status = ParseUsbEthernetStatus(
       "protocol=1\nstate=ready\ndetail=\nchip=RTL8157\nusb_id=0bda:8157\nlink_mbps=5000\nip=192.168.1.40\nend=1\n");
   CHECK(status && status->state == "ready" && status->chip == "RTL8157" && status->usb_id == "0bda:8157" &&
-        status->link_mbps == 5000 && status->ip == "192.168.1.40");
+        status->link_mbps == 5000 && status->ip == "192.168.1.40" && !status->shared);
+  const auto shared = ParseUsbEthernetStatus("protocol=1\nstate=ready\nip=192.168.1.40\nshared=1\nend=1\n");
+  CHECK(shared && shared->shared);
   // No adapter: no id on screen.
   CHECK(ParseUsbEthernetStatus(Answer("none", "usb_id=0000:0000\n"))->usb_id.empty());
   // Cut short, another version's, or not an answer at all.

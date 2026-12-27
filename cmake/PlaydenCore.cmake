@@ -418,6 +418,13 @@ if(BUILD_TESTING AND NOT PLAYDEN_PLATFORM_PS5)
     add_executable(usb_ethernet_test "${CMAKE_SOURCE_DIR}/tests/usb_ethernet_test.cpp")
     target_link_libraries(usb_ethernet_test PRIVATE playden_native_coordinator)
     add_test(NAME usb_ethernet COMMAND usb_ethernet_test)
+    # The daemon's answers to PS5Upload's helper (tools/usb-ethernet/shim.c), on the host's sockets.
+    add_executable(usb_ethernet_shim_test "${CMAKE_SOURCE_DIR}/tests/usb_ethernet_shim_test.c"
+        "${CMAKE_SOURCE_DIR}/tools/usb-ethernet/shim.c")
+    target_include_directories(usb_ethernet_shim_test PRIVATE "${CMAKE_SOURCE_DIR}/tools/usb-ethernet")
+    target_link_libraries(usb_ethernet_shim_test PRIVATE Threads::Threads)
+    add_test(NAME usb_ethernet_shim COMMAND usb_ethernet_shim_test)
+    set_tests_properties(usb_ethernet_shim PROPERTIES TIMEOUT 60)
     add_executable(private_storage_uid_test "${CMAKE_SOURCE_DIR}/tests/private_storage_uid_test.cpp")
     target_link_libraries(private_storage_uid_test PRIVATE playden_native_coordinator playden_storage Threads::Threads)
     add_test(NAME private_storage_uid COMMAND private_storage_uid_test)
