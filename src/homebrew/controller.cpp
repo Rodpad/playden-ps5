@@ -167,7 +167,8 @@ void Controller::Shutdown() {
   if (service_)
     for (const auto action : model_.TakeServiceActions()) {
       if (action.store == Store::kSteam && (action == ServiceAction::SignOut || action == ServiceAction::SwitchAccount) &&
-          phase_!=Phase::ClearLibrary && phase_!=Phase::ClearOrganization && phase_!=Phase::SignOut) SignOut(false);
+          phase_!=Phase::ClearLibrary && phase_!=Phase::ClearOrganization && phase_!=Phase::SignOut)
+        SignOut(action == ServiceAction::SwitchAccount, action.steam_id);
       // Turned off just before quitting: the saved token must still go.
       if (action.store == Store::kSteam && action == ServiceAction::StaySignedIn && stay_signed_in_)
         stay_signed_in_(model_.state().stay_signed_in);
@@ -330,14 +331,20 @@ void Controller::Restore(bool quiet) {
   // the focus of a list opened from it (Installed games on a full console storage).
   if (!quiet) Update(AuthState::Restoring);
 }
-void Controller::SignOut(bool switch_account) {
+void Controller::SignOut(bool switch_account, std::uint64_t steam_id) {
   if(phase_==Phase::ClearLibrary || phase_==Phase::ClearOrganization || phase_==Phase::SignOut) return;
   if (download_servers_) download_servers_->Invalidate();
   retry_saved_session_ = false;
+  // A sign-in under way (from the sign-in screen's saved accounts) ends here; the service drops its answer.
+  if (request_ && phase_ == Phase::SignIn) service_->Cancel(request_);
+  reauthenticating_ = false;
   begin_after_clear_ = switch_account;
+  switching_account_ = switch_account;
+  switch_to_account_ = steam_id;
   begin_password_after_clear_ = model_.state().sign_in_password;
   request_ = 0;
-  if(library_) { phase_=Phase::ClearLibrary;library_->Clear(); }
+  // Only a sign-out forgets the account's saved library.
+  if(library_ && !switch_account) { phase_=Phase::ClearLibrary;library_->Clear(); }
   else BeginOrganizationClear();
   Update(AuthState::SigningOut);
 }
@@ -355,17 +362,26 @@ void Controller::AdvanceClear() {
 }
 void Controller::BeginOrganizationClear() {
   if(persistence_) {phase_=Phase::ClearOrganization;persistence_->Clear();}
-  else {phase_=Phase::SignOut;service_->SignOut();}
+  else LeaveSteamAccount();
+}
+void Controller::LeaveSteamAccount() {
+  phase_=Phase::SignOut;
+  if (switching_account_) service_->SwitchAccount(switch_to_account_);
+  else service_->SignOut();
+}
+std::string Controller::LeaveFailure(const char* what) const {
+  if (switching_account_) return "Playden couldn't switch accounts. Your sign-ins are unchanged. Try again from Settings.";
+  return std::string("Sign-out failed. Your saved ") + what + " remains. Retry sign-out in Settings.";
 }
 void Controller::AdvanceOrganizationClear() {
   if(phase_!=Phase::ClearOrganization || !persistence_) return;
   const auto result=persistence_->TakeClearResult();
   if(!result) return;
-  if(*result==StorageError::kNone) {phase_=Phase::SignOut;service_->SignOut();}
+  if(*result==StorageError::kNone) LeaveSteamAccount();
   else {
     phase_=Phase::Idle;begin_after_clear_=false;
     Update(model_.state().account().id.empty()?AuthState::Failed:established_auth_,
-           "Sign-out failed. Your saved organization remains. Retry sign-out in Settings.");
+           LeaveFailure("organization"));
   }
 }
 void Controller::Tick() {
@@ -417,7 +433,7 @@ void Controller::Tick() {
         }
         break;
       case ServiceAction::SignOut: SignOut(false); break;
-      case ServiceAction::SwitchAccount: SignOut(true); break;
+      case ServiceAction::SwitchAccount: SignOut(true, request.steam_id); break;
       case ServiceAction::StaySignedIn:
         if (stay_signed_in_) stay_signed_in_(model_.state().stay_signed_in);
         break;
@@ -748,7 +764,11 @@ void Controller::TickCloud() {
   // put in place (the job below), before one can be started from the PS5 Home screen.
   if (cloud_account_changed_ && !saves_root_.empty()) {
     cloud_account_changed_ = false;
+    // A job of the last account ends: this account's own (below) can't start before it has.
+    cloud_->StopJob();
+    pending_job_.reset();
     cloud_->AccountChanged(saves_root_, cloud_account_);
+    place_saves_offline_ = true;
     startup_quick_check_ = false;
     last_quick_check_.reset();
     owed_sync_.clear();
@@ -805,10 +825,14 @@ void Controller::TickCloud() {
   // sessions started from the PS5 Home screen since Playden last ran.
   // With automatic sync off it only looks (below), and still puts the signed-in account's saves in place.
   const bool auto_sync = model_.state().cloud_saves_auto;
-  if (!startup_quick_check_ && signed_in && !saves_root_.empty() &&
+  // An account switched to while Steam can't be reached gets its saves put in place too, and the check once it can.
+  const bool place_offline = place_saves_offline_ && model_.state().account().authentication == AuthState::Offline;
+  if (!startup_quick_check_ && (signed_in || place_offline) && !saves_root_.empty() &&
+      !pending_job_ && cloud_->Snapshot().job.kind == steam::CloudJobKind::kNone &&
       (!runtime_ || runtime_->Shared()->status != RuntimeHostStatus::kStarting)) {
-    startup_quick_check_ = true;
-    QueueSavesJob(steam::CloudJobKind::kQuickCheck);
+    startup_quick_check_ = signed_in;
+    place_saves_offline_ = false;
+    QueueSavesJob(signed_in ? steam::CloudJobKind::kQuickCheck : steam::CloudJobKind::kPlaceSaves);
   }
   // A session that just ended syncs its saves, as Steam does after play.
   for (auto& [id, issued] : sync_before_play_)
@@ -4117,9 +4141,24 @@ void Controller::FollowEaPublisher(const RuntimePublisherView& view) {
   other->request = other->account->RestoreSession();
   if (!other->request) UpdateOther(*other, {});
 }
+void Controller::UpdateSavedAccounts(const std::vector<SavedAccount>& accounts) {
+  std::vector<SavedSteamAccount> shown;
+  // The logs still name the accounts that can be switched to: they stay redacted like the current one.
+  std::erase_if(redacted_accounts_, [](const auto& entry) { return entry.first.rfind("steam-saved-", 0) == 0; });
+  for (const auto& account : accounts) {
+    const auto id = std::to_string(account.steam_id);
+    shown.push_back({id, account.account_name});
+    redacted_accounts_["steam-saved-" + id] = {"steam", account.account_name, id};
+  }
+  ApplyRedaction();
+  model_.UpdateSavedAccounts(std::move(shown));
+}
 void Controller::SetRedactedAccount(web::RedactedAccount account) {
   if (account.name.empty() && account.id.empty()) redacted_accounts_.erase(account.label);
   else redacted_accounts_[account.label] = account;
+  ApplyRedaction();
+}
+void Controller::ApplyRedaction() {
   web::Redaction redaction;
   for (const auto& entry : redacted_accounts_) redaction.accounts.push_back(entry.second);
   if (web_) web_->SetAccount(redaction);
@@ -4142,6 +4181,7 @@ void Controller::Apply(const steam::SteamEvent& event) {
     return ignore("other-request");
   }
   generation_ = event.generation;
+  if (event.saved_accounts) UpdateSavedAccounts(*event.saved_accounts);
   switch (event.kind) {
     case steam::SteamEventKind::kRestoring:
       // The saved account's saved library, so Steam's games have their names and art while Steam answers (#1440).
@@ -4205,7 +4245,10 @@ void Controller::Apply(const steam::SteamEvent& event) {
       SetRedactedAccount({"steam", {}, {}});
       const bool begin = begin_after_clear_; begin_after_clear_ = false;
       Update(AuthState::SignedOut,{},true);
-      if (begin) Begin(begin_password_after_clear_);
+      const auto next = switch_to_account_; switch_to_account_ = 0;
+      // The next account's own answer (kAuthenticated) puts its saves in place, as after any sign-in.
+      if (begin && next) Restore();
+      else if (begin) Begin(begin_password_after_clear_);
       break;
     }
     case steam::SteamEventKind::kCanceled:
@@ -4260,7 +4303,7 @@ void Controller::Apply(const steam::SteamEvent& event) {
       }
       if(!clearing) { established_auth_=AuthState::SignedOut;if(library_)library_->Reset();if(persistence_)persistence_->Reset(); }
       if (clearing) Update(model_.state().account().id.empty() ? AuthState::Failed : established_auth_,
-                           "Sign-out failed. Your saved account remains. Retry sign-out in Settings.");
+                           LeaveFailure("account"));
       else if (restoring && event.error == steam::AuthError::kNoSession) Update(AuthState::SignedOut,{},true);
       else if (restoring && (event.error == steam::AuthError::kRejected || event.error == steam::AuthError::kCredentialsRevoked)) {
         // Steam no longer accepts the saved session: show a new QR code right away

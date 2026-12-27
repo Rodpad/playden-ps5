@@ -526,6 +526,44 @@ void AccountsKeepTheirOwnSaves() {
   std::filesystem::remove_all(base);
 }
 
+// Switching accounts with Steam out of reach: every game still gets the account's own saves, in place before it can be
+// started from the PS5 Home screen.
+void SavesArePlacedWithoutSteam() {
+  const auto base = std::filesystem::temp_directory_path() / ("playden-cloud-offline-" + std::to_string(getpid()));
+  for (const bool place_only : {true, false}) {
+    std::filesystem::remove_all(base);
+    std::vector<CloudLocation> games;
+    std::vector<std::filesystem::path> files;
+    Sessions sessions;
+    Runner runner;
+    runtime::AccountSaves saves;
+    for (const std::uint32_t app : {11, 12, 13, 14}) {
+      const auto folder = base / std::to_string(app);
+      files.push_back(folder / "bottle/drive_c/users/prospero/Documents/save.dat");
+      std::filesystem::create_directories(files.back().parent_path());
+      std::filesystem::create_directories(folder / "game");
+      std::ofstream(files.back()) << "first account";
+      games.push_back({SteamId(app), (folder / "game").string(), (folder / "state").string(), (folder / "bottle").string()});
+      runner.states[SteamId(app)] = CloudState::kFailed;  // Steam can't be reached
+      CHECK(saves.Answer({games.back().state_root, games.back().prefix_root, games.back().game_root}, "steam-123", true).status ==
+            runtime::SaveClaim::kOurs);
+    }
+    CloudService service(runner, sessions);
+    service.SetAccountSaves(&saves, [](std::uint64_t id) { return "steam-" + std::to_string(id); });
+    sessions.steam_id = 456;
+    service.AccountChanged(base.string(), 456);
+    service.StartJob(place_only ? CloudJobKind::kPlaceSaves : CloudJobKind::kQuickCheck, games);
+    AwaitAt(__LINE__, service, [](const CloudSnapshot& s) { return s.job.kind == CloudJobKind::kNone; });
+    CHECK(runner.checks == (place_only ? 0 : 2));
+    for (std::size_t index = 0; index < games.size(); ++index) {
+      CHECK(!std::filesystem::exists(files[index]));
+      CHECK(saves.Owner({games[index].state_root, games[index].prefix_root, games[index].game_root}) == "steam-456");
+    }
+    service.Shutdown();
+  }
+  std::filesystem::remove_all(base);
+}
+
 // "These are mine" keeps the saves where they are and lets them sync.
 void UnownedSavesCanBeClaimed() {
   const auto base = std::filesystem::temp_directory_path() / ("playden-cloud-claim-" + std::to_string(getpid()));
@@ -554,6 +592,7 @@ void UnownedSavesCanBeClaimed() {
 int main() {
   AccountsKeepTheirOwnSaves();
   UnownedSavesCanBeClaimed();
+  SavesArePlacedWithoutSteam();
   Jobs();
   CanceledCheckIsNotSaved();
   ChoicesSurviveRestart();

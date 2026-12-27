@@ -55,6 +55,7 @@ enum class ServiceAction { BeginQr, CancelQr, SignOut, SwitchAccount, RefreshLib
 struct ServiceRequest {
     ServiceAction action = ServiceAction::BeginQr;
     Store store = Store::kSteam;
+    std::uint64_t steam_id = 0;  // SwitchAccount: the saved account to change to; 0: sign in to another one
 };
 inline bool operator==(const ServiceRequest& request, ServiceAction action) { return request.action == action; }
 inline bool operator!=(const ServiceRequest& request, ServiceAction action) { return request.action != action; }
@@ -772,6 +773,12 @@ struct Account {
     bool code_expired = false;
 };
 
+// A Steam account whose sign-in is kept on this console, other than the current one.
+struct SavedSteamAccount {
+    std::string id;
+    std::string display_name;
+};
+
 struct AccountUpdate {
     AuthState authentication = AuthState::SignedOut;
     std::string id;
@@ -1297,6 +1304,7 @@ struct State {
     // The Steam account's sign-in screen and its preference: the last sign-in used the account name and password.
     SignInForm sign_in;
     bool sign_in_password = false;
+    std::vector<SavedSteamAccount> saved_accounts;  // Steam accounts to switch to without signing in, last used first
     bool stay_signed_in = true;       // preference: keep Steam's sign-in token on the PS5 (else memory only)
     std::vector<Notice> notices;
     // Per-game settings: preset and player overrides (see runtime/game_settings.h).
@@ -1493,6 +1501,7 @@ public:
     void SetControllerConnected(bool connected);
     void SetWallClock(std::int64_t unix_seconds);
     void UpdateAccount(AccountUpdate update);
+    void UpdateSavedAccounts(std::vector<SavedSteamAccount> accounts);
     // Another store has a signed-in account or games: Steam's sign-in screen need not take over.
     [[nodiscard]] bool HasGamesBeyondSteam() const { return beyond_steam(); }
     bool UpdateLibrary(LibraryUpdate update);
@@ -2896,7 +2905,11 @@ private:
     [[nodiscard]] playden::runtime::KitCapabilities kit_for(GameId id) const;
     void start_logs();
     void finish_logs();
-    void queue_service_action(ServiceAction action, Store store = Store::kSteam);
+    void queue_service_action(ServiceAction action, Store store = Store::kSteam, std::uint64_t steam_id = 0);
+    void switch_steam_account(std::uint64_t steam_id);
+    void open_saved_accounts();
+    // "A and 2 more have saves that haven't reached Steam Cloud."; empty when every save has.
+    std::string unsynced_saves_text() const;
     // Another store has a signed-in account or games: then Playden opens on Home without Steam.
     [[nodiscard]] bool beyond_steam() const;
     // Another store's account (GOG) is signed in or offline.

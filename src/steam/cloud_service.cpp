@@ -496,14 +496,17 @@ void CloudService::RunJob(const StoredSession& session, const Request& request) 
     drift.resize(locations.size(), CloudDrift::kUnknown);
   }
   const auto account = account_saves_ && account_key_ ? account_key_(session.steam_id) : std::string();
-  // Steam unreachable: two failed checks in a row end the job rather than failing every game slowly.
+  // Steam unreachable: after two failed checks in a row no more games are checked, rather than failing every one slowly.
+  // Another account's saves are still put away: switching accounts works offline, and so must the saves.
   int failures = 0;
   for (std::size_t index = 0; index < locations.size(); ++index) {
-    if (cancel_.load() || stop_job_.load() || failures >= 2) break;
+    if (cancel_.load() || stop_job_.load()) break;
     auto location = locations[index];
     // Another account's saves are in place (or nobody's yet): the quick check compared those, so it says nothing about
     // this account's. They are swapped below, once the game is known not to run, and then checked in full.
     const bool in_place = account.empty() || account_saves_->InPlace(Saves(location), account);
+    const bool place_only = failures >= 2 || request.job == CloudJobKind::kPlaceSaves;
+    if (place_only && in_place) continue;
     CloudReport current;
     bool known = false;
     {
@@ -550,6 +553,15 @@ void CloudService::RunJob(const StoredSession& session, const Request& request) 
       continue;
     }
     auto claimed = Claim(session, &location);
+    if (place_only) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      auto left = current;
+      left.queued = false;
+      if (claimed) Finish(location, std::move(*claimed));
+      else Set(location.id, std::move(left));  // the saves are in place; Steam is asked about them another time
+      ++job_.done;
+      continue;
+    }
     auto report = claimed ? std::move(*claimed) : CheckAndApply(session, location, cancel_);
     // Playden quitting stopped the check: not a result to keep.
     if (report.state == CloudState::kFailed && report.canceled) break;

@@ -142,7 +142,9 @@ struct CloudGameView {
   CloudReport report;
 };
 
-enum class CloudJobKind { kNone, kQuickCheck, kSyncAll };
+// kPlaceSaves: only puts the signed-in account's saves in place (runtime/account_saves.h). Steam is not asked, so it
+// works offline.
+enum class CloudJobKind { kNone, kQuickCheck, kSyncAll, kPlaceSaves };
 
 // A check or sync over many games, one at a time.
 struct CloudJob {

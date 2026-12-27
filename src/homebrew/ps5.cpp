@@ -455,8 +455,8 @@ int main() {
         playden::LocalSessionRepository sessions(user_root, [](const std::string& diagnostic) {
             playden::app::AppendLogLine(log_root, "storage.log", diagnostic);
         }, &session_vault);
-        // Off: a session.v1 left from before is deleted unread.
-        if (!stay_signed_in) (void)sessions.Clear();
+        // Off: sign-ins left from before are deleted unread.
+        if (!stay_signed_in) (void)sessions.ForgetAll();
         playden::steam::LibraryClient owned_library(paths.trust_store);
         playden::LocalSessionRepository library_sessions(user_root, {}, &session_vault);
         playden::Storage library_storage(user_root);

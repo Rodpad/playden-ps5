@@ -1062,7 +1062,7 @@ std::string action_label(const std::string& key) {
         {"inject-logs-empty", "Inject empty logs"}, {"inject-logs-failure", "Inject log failure"},
         {"inject-logs-ready", "Inject ready logs"}, {"account-auth", "Authentication"},
         {"account-last-sync", "Last library sync"}, {"account-sync", "Sync now"},
-        {"account-recover", "Reconnect account"}, {"account-switch", "Switch account…"},
+        {"account-recover", "Reconnect account"}, {"account-switch", "Switch account…"}, {"account-new", "Sign in to another account…"}, {"signin-saved", "Use a saved account…"},
         {"account-reauth", "Sign in again"}, {"gog-sign-in", "Sign in…"}, {"gog-refresh", "Refresh library"},
         {"gog-signout-confirm", "Sign out…"}, {"gog-web-on", "Turn on web access"}, {"gog-stay", "Stay signed in"},
         {"gog-back", "Back"}, {"gog-retry", "Try again"},
@@ -4651,7 +4651,7 @@ void Simulation::RequestServiceAction(ServiceRequest request) {
     if (live()) queue_service_action(request.action, request.store);
 }
 
-void Simulation::queue_service_action(ServiceAction action, Store store) {
+void Simulation::queue_service_action(ServiceAction action, Store store, std::uint64_t steam_id) {
     constexpr std::size_t kMaxPendingActions = 32;
     const bool barrier = action == ServiceAction::SignOut || action == ServiceAction::SwitchAccount;
     if (barrier && std::find_if(pending_service_actions_.begin(), pending_service_actions_.end(), [&](const ServiceRequest& pending) {
@@ -4665,7 +4665,52 @@ void Simulation::queue_service_action(ServiceAction action, Store store) {
         if (disposable == pending_service_actions_.end()) return;
         pending_service_actions_.erase(disposable);
     }
-    pending_service_actions_.push_back({action, store});
+    pending_service_actions_.push_back({action, store, steam_id});
+}
+
+void Simulation::UpdateSavedAccounts(std::vector<SavedSteamAccount> accounts) {
+    state_.saved_accounts = std::move(accounts);
+    rebuild_view();
+}
+
+void Simulation::open_saved_accounts() {
+    ModalEntry accounts{"saved-accounts", "Switch Steam account", state_.navigation.focus_key, {}, 0, false};
+    for (const auto& account : state_.saved_accounts) accounts.action_keys.push_back("account-use:" + account.id);
+    // The sign-in screen is the other account's sign-in already.
+    if (state_.navigation.route != Route::SignIn && state_.navigation.route != Route::Startup)
+        accounts.action_keys.push_back("account-new");
+    accounts.action_keys.push_back("cancel");
+    if (!state_.account().id.empty()) accounts.body = unsynced_saves_text();
+    if (!accounts.body.empty()) accounts.body += ".";
+    open_modal(std::move(accounts));
+}
+
+void Simulation::switch_steam_account(std::uint64_t steam_id) {
+    state_.navigation.modals.clear();
+    if (!live()) return;
+    clear_sign_in_secrets();
+    queue_service_action(ServiceAction::SwitchAccount, Store::kSteam, steam_id);
+    state_.account().authentication = AuthState::SigningOut;
+}
+
+std::string Simulation::unsynced_saves_text() const {
+    std::vector<std::string> unsynced;
+    for (const auto& [game_id, cloud] : state_.cloud) {
+        const bool installed = std::any_of(state_.installations.begin(), state_.installations.end(),
+                                           [id = game_id](const Installation& item) { return item.game_id == id; });
+        if (!installed || state_.cloud_off.count(game_id)) continue;
+        if (cloud.status == CloudStatus::Conflict || cloud.status == CloudStatus::NeedsAccount ||
+            cloud.status == CloudStatus::Failed || cloud.upload_pending || cloud.after_play) {
+            const auto* game = find_game(state_, game_id);
+            unsynced.push_back(game ? game->title : UnnamedGameTitle(game_id));
+        }
+    }
+    if (unsynced.empty()) return {};
+    return (unsynced.size() == 1 ? unsynced.front() + " has saves"
+                                 : std::to_string(unsynced.size()) + " games (" + unsynced.front() + " and " +
+                                       (unsynced.size() == 2 ? unsynced.back() : std::to_string(unsynced.size() - 1) + " more") +
+                                       ") have saves") +
+           " that haven't reached Steam Cloud. They stay on this console for this account and sync when it signs in again";
 }
 
 bool Simulation::other_account_signed_in() const {
@@ -4990,7 +5035,11 @@ void Simulation::UpdateAccount(AccountUpdate update) {
     } else if (update.authentication == AuthState::SignedIn || update.authentication == AuthState::Offline) {
         // Only arriving on Home places the focus. A later update (a sync ending, back online) leaves the screen the
         // player is on, and any dialog on it, alone.
-        if (state_.navigation.route == Route::Startup || state_.navigation.route == Route::SignIn) arrive_home();
+        if (state_.navigation.route == Route::Startup || state_.navigation.route == Route::SignIn) {
+            // The saved accounts, opened from the sign-in screen, have nothing left to answer.
+            if (!state_.navigation.modals.empty() && state_.navigation.modals.back().id == "saved-accounts") close_modal();
+            arrive_home();
+        }
     } else if (update.authentication == AuthState::SignedOut || update.authentication == AuthState::Cancelled) {
         // With another store to play, a Steam restore's answer or a canceled sign-in leaves the player where they are;
         // signing out of Steam, or a game's page whose game may have gone, still returns to Home.
@@ -9069,6 +9118,10 @@ void Simulation::rebuild_view() {
             view_.subtitle = "Applies to downloads that start or resume from now.";
         if (modal.id == "update-track")
             view_.subtitle = "Choosing an earlier track keeps this version of Playden until that track has a newer one.";
+        if (modal.id == "saved-accounts") {
+            view_.eyebrow = "Steam";
+            view_.subtitle = modal.body.empty() ? "Switch without signing in again." : modal.body;
+        }
         if (modal.id == "content-language")
             view_.subtitle = "New downloads are in this language when the game has it, otherwise in English or the game's "
                              "first language. Games already installed keep the language they were downloaded in.";
@@ -9192,6 +9245,10 @@ void Simulation::rebuild_view() {
             }
             // Game actions: the row that takes the game off the console is set apart in red, below its divider.
             if (modal.id == "context" && (action_key == "uninstall" || action_key == "import-remove")) item.dangerous = true;
+            if (action_key.rfind("account-use:", 0) == 0) {
+                for (const auto& account : state_.saved_accounts)
+                    if (account.id == action_key.substr(12)) item.title = account.display_name.empty() ? account.id : account.display_name;
+            }
             if (action_key == "gog-stay" || action_key == "epic-stay") {
                 // The one "Stay signed in" for every store: its words name none of them.
                 item.kind = RowKind::Toggle;
@@ -10914,6 +10971,7 @@ void Simulation::rebuild_view() {
             row("startup-continue", RowKind::Action, "Continue without saving", "continue-without-saving");
         } else {
             row("startup-connect", RowKind::Action, "Connect Steam", "connect");
+            if (!state_.saved_accounts.empty()) row("startup-saved", RowKind::Action, "Use a saved Steam account…", "signin-saved");
             if (gog_store_enabled_) row("startup-gog", RowKind::Action, "Sign in to GOG", "gog-sign-in");
             if (epic_store_enabled_) row("startup-epic", RowKind::Action, "Sign in to Epic", "epic-sign-in");
             // Games from a drive or the drop folder need no store account.
@@ -10933,6 +10991,7 @@ void Simulation::rebuild_view() {
             row("signin-submit", RowKind::Action, "Sign in", "signin-submit").enabled =
                 !form.account_name.empty() && !form.password.empty();
             row("signin-qr-mode", RowKind::Action, "Use QR code instead", "signin-qr-mode");
+            if (!state_.saved_accounts.empty()) row("signin-saved", RowKind::Action, "Use a saved account…", "signin-saved");
             row("signin-stay", RowKind::Toggle, "Stay signed in", "signin-stay").selected = state_.stay_signed_in;
         } else if (form.step == SignInStep::Submitting) {
             view_.subtitle = "Signing in to Steam…";
@@ -10987,6 +11046,7 @@ void Simulation::rebuild_view() {
         else row("qr-cancel", RowKind::Action, "Cancel", "qr-cancel");
         if (state_.account().authentication != AuthState::Syncing) {
             row("signin-password-mode", RowKind::Action, "Sign in with account name and password", "signin-password-mode");
+            if (!state_.saved_accounts.empty()) row("signin-saved", RowKind::Action, "Use a saved account…", "signin-saved");
             row("signin-stay", RowKind::Toggle, "Stay signed in", "signin-stay").selected = state_.stay_signed_in;
         }
         if (!live() && state_.account().authentication != AuthState::Syncing) row("qr-fixture-controls", RowKind::Action, "QR fixture controls", "qr-fixture-controls");
@@ -12789,6 +12849,8 @@ bool Simulation::sign_in_action(const std::string& action_name) {
         state_.navigation.focus_key = password ? (name.empty() ? "signin-account" : "signin-password") : "qr-cancel";
         if (live()) queue_service_action(password ? ServiceAction::UsePassword : ServiceAction::UseQr);
         else if (!password) scenario("qr-waiting");
+    } else if (action_name == "signin-saved") {
+        open_saved_accounts();
     } else if (action_name == "signin-stay") {
         // In force at once: a sign-in that completes from now on follows the new choice.
         state_.stay_signed_in = !state_.stay_signed_in;
@@ -14801,25 +14863,9 @@ void Simulation::activate() {
                 title = "Sign out of Steam?";
                 body = "The saved sign-in, this account's library cache and its organization are removed from this console. Signing in again needs the Steam mobile app.";
                 // Saves that haven't reached Steam Cloud stay on this console, kept for this account, but nowhere else.
-                std::vector<std::string> unsynced;
-                for (const auto& [game_id, cloud] : state_.cloud) {
-                    const bool installed = std::any_of(state_.installations.begin(), state_.installations.end(),
-                                                       [id = game_id](const Installation& item) { return item.game_id == id; });
-                    if (!installed || state_.cloud_off.count(game_id)) continue;
-                    if (cloud.status == CloudStatus::Conflict || cloud.status == CloudStatus::NeedsAccount ||
-                        cloud.status == CloudStatus::Failed || cloud.upload_pending || cloud.after_play) {
-                        const auto* game = find_game(state_, game_id);
-                        unsynced.push_back(game ? game->title : UnnamedGameTitle(game_id));
-                    }
-                }
-                if (!unsynced.empty()) {
+                if (const auto unsynced = unsynced_saves_text(); !unsynced.empty()) {
                     title = "Sign out with saves not in Steam Cloud?";
-                    body = (unsynced.size() == 1 ? unsynced.front() + " has saves"
-                                                 : std::to_string(unsynced.size()) + " games (" + unsynced.front() + " and " +
-                                                       (unsynced.size() == 2 ? unsynced.back() : std::to_string(unsynced.size() - 1) + " more") +
-                                                       ") have saves") +
-                           " that haven't reached Steam Cloud. They stay on this console for this account and sync when it "
-                           "signs in again; open Saves to sync them first. " + body;
+                    body = unsynced + "; open Saves to sync them first. " + body;
                 }
             } else if (action_name == "quit-confirm") {
                 title = "Quit Playden?";
@@ -16589,7 +16635,27 @@ void Simulation::activate() {
         state_.navigation.modals.clear();
         if (live()) open_sign_in(true);
     }
-    else if (action_name == "account-switch") { pending_destructive_action_ = "account-switch"; open_modal({"confirmation", "Switch account? Current account cache will be cleared.", state_.navigation.focus_key, {"cancel", "confirm-destructive"}, 0, true}); }
+    else if (action_name == "account-switch") {
+        if (live() && !state_.saved_accounts.empty()) {
+            open_saved_accounts();
+        } else {
+            pending_destructive_action_ = "account-switch";
+            ModalEntry confirm{"confirmation", "Switch account? Current account cache will be cleared.", state_.navigation.focus_key,
+                               {"cancel", "confirm-destructive"}, 0, !live()};
+            if (live()) {
+                confirm.title = "Sign in to another Steam account?";
+                if (!state_.account().id.empty())
+                    confirm.body = std::string("This account stays signed in on this console") +
+                                   (state_.stay_signed_in ? "" : " until you close Playden") +
+                                   ". Use Switch account to come back to it without signing in again.";
+                if (const auto unsynced = unsynced_saves_text(); !state_.account().id.empty() && !unsynced.empty())
+                    confirm.body = unsynced + ". " + confirm.body;
+            }
+            open_modal(std::move(confirm));
+        }
+    }
+    else if (action_name == "account-new") switch_steam_account(0);
+    else if (action_name.rfind("account-use:", 0) == 0) switch_steam_account(std::strtoull(action_name.c_str() + 12, nullptr, 10));
 }
 
 bool Simulation::action(const std::string& logical_action, bool repeat) {
