@@ -45,7 +45,7 @@
 #define SLEEP_JUMP_S 10  /* the wall clock ran on while the monotonic one stood: the console slept */
 #define QUIT_GRACE_MS 20000L /* a stop stuck in a USB request ends the process instead */
 #define HELPER_ACTIVE_MS 10000L /* PS5Upload's helper asks every 2 s while it wants the adapter */
-#define PEER_IDLE_POLLS 5       /* 2 s apart: PS5Upload's own daemon carried nothing all that time */
+#define PEER_IDLE_POLLS 5       /* 2 s apart: PS5Upload's own daemon carried no transfer all that time */
 #define PEER_QUIT_WAIT_MS 6000L
 #define NO_ROUTER_MS 30000L /* a link without a router's address for this long: PS5Upload's own daemon serves it better */
 #define ASIDE_BASE_S 90     /* after PS5Upload was given the adapter back, before it may be taken again */
@@ -433,10 +433,14 @@ static int silent(void)
 static int peer_look(int *idle)
 {
     static char reply[16 * 1024];
+    static struct shim_peer before;
     struct shim_peer peer;
     int rc = shim_peer_ask(USBNET_PS5UPLOAD_PORT, USBNET_PS5UPLOAD_KEY_PATH, "status", reply, sizeof reply);
 
-    *idle = rc == 0 && shim_peer_parse(reply, &peer) == 0 && shim_peer_idle(&peer);
+    if (rc != 0 || shim_peer_parse(reply, &peer) != 0) memset(&peer, 0, sizeof peer);
+    /* Against the look before: the first one of a quiet stretch never counts. */
+    *idle = shim_peer_quiet(&before, &peer);
+    before = peer;
     return rc;
 }
 
@@ -446,7 +450,7 @@ static int peer_retire(void)
     static char reply[256];
     long long until = mono_ms() + PEER_QUIT_WAIT_MS;
 
-    say("PS5Upload's adapter daemon is idle: asking it to stop, to serve both");
+    say("PS5Upload's adapter daemon carries no transfer: asking it to stop, to serve both");
     if (shim_peer_ask(USBNET_PS5UPLOAD_PORT, USBNET_PS5UPLOAD_KEY_PATH, "quit", reply, sizeof reply) != 0) return -1;
     while (mono_ms() < until && !g_stop) {
         usleep(100000);

@@ -9,7 +9,7 @@
  * with its key and its build's id keeps that daemon and starts none of its own.
  *
  * When PS5Upload's own daemon already has the adapter, it is asked to stop (with the helper's key,
- * as the helper does) only while it is ready and carries no connection; its helper then finds this
+ * as the helper does) only while it is ready and carries no transfer; its helper then finds this
  * one. A helper this cannot answer (no key file, another key) makes this daemon let go of the
  * adapter, so PS5Upload is never left without it. */
 #ifndef USBNET_SHIM_H
@@ -63,12 +63,19 @@ size_t shim_status_json(char *out, size_t cap, const struct shim_key *key, const
 struct shim_peer {
     int ok;
     char state[16], source[12];
-    unsigned links; /* connections it carries now, on all its ports */
+    unsigned links;       /* connections it carries now, on all its ports */
+    unsigned other_links; /* those not on PS5Upload's main port: a relay or Minion in use */
+    unsigned long long bytes; /* carried so far, on all its ports */
 };
 /* 0, or -1 when it is not a status. Pure. */
 int shim_peer_parse(const char *json, struct shim_peer *out);
-/* Whether the adapter may be taken from it now: ready on an address from a router, carrying nothing. */
+/* Whether the adapter could be taken from it at all: ready, on an address from a router. */
 int shim_peer_idle(const struct shim_peer *peer);
+/* Whether nothing but an open desktop app used it between two looks: PS5Upload's app keeps one
+ * connection and sends a few bytes every 2 s on it, which is not a transfer. No connection was
+ * added, none is on another port, and fewer than SHIM_QUIET_BYTES moved. */
+#define SHIM_QUIET_BYTES (16u * 1024u)
+int shim_peer_quiet(const struct shim_peer *before, const struct shim_peer *now);
 
 struct shim_hooks {
     void (*status)(struct shim_status *out);
