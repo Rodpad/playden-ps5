@@ -67,6 +67,8 @@ private Windows environment and its own tile on the PS5 Home screen.
   co-op or split screen, through XInput and the HID gamepad APIs (runtime kit 0.18 or newer). Player 2 must sign in to the PS5 as another user (or a guest) with their own DualSense.
 - **Mouse and keyboard.** Plug a USB mouse and keyboard into the PS5, or use a controller preset: the left stick as a
   mouse, or the D-pad as the arrow keys.
+- **USB controllers (experimental).** Per game, up to four USB joysticks, wheels, flight sticks, RC radios, instruments
+  or wired Xbox 360 controllers reach the game (Game settings › Controller › USB controllers).
 - **Online play (experimental).** Playden can run Valve's own Steam client beside a game, so the game reaches
   Steam's servers, lobbies and friends as on a PC, and achievement unlocks show on screen. You choose it per game. It
   is off by default and has risks of its own. See [Online play](#online-play-experimental).
@@ -74,7 +76,8 @@ private Windows environment and its own tile on the PS5 Home screen.
   Steam games. They install, update and play like Steam games. See [GOG store](docs/gog-store.md).
 - **Epic Games Store games (experimental).** Sign in to Epic with a code on your phone, and your Epic Windows games
   join the Library. They install, update and play like Steam games. Games that check Epic's ownership at start get
-  your Epic sign-in. Epic DLC, cloud saves and a language choice aren't there yet.
+  your Epic sign-in. Choose an Epic game's DLC and language when you install it, or change them later. Epic cloud
+  saves aren't there yet.
 - **Rockstar games (experimental).** Grand Theft Auto IV, Grand Theft Auto V Legacy, Max Payne 3 and Red Dead
   Redemption 2 run through Rockstar's launcher after you sign in to your Rockstar Games account in Settings › Accounts
   › Publishers. See the [compatibility list](COMPATIBILITY.md) for each game's settings.
@@ -82,7 +85,8 @@ private Windows environment and its own tile on the PS5 Home screen.
   Speed Most Wanted and Titanfall 2, pass EA's activation after you sign in to your EA account in Settings › Accounts
   › Publishers.
 - **Ubisoft Connect games (experimental).** Some Steam games that need Ubisoft Connect, such as Far Cry 3 and Child of
-  Light, start offline, without a Ubisoft sign-in.
+  Light, start offline, without a Ubisoft sign-in. Others, such as Assassin's Creed Valhalla and Steep, activate online
+  after you sign in to your Ubisoft account in Settings › Accounts › Publishers.
 - **Denuvo games.** They run with kstuff-ng with Syscall User Dispatch loaded instead of kstuff (see
   [Requirements](#requirements)). Playden detects Denuvo in Steam and Epic games.
 - **Web access.** Open Playden's web page from a phone or computer on the same network to read logs, manage a game's
@@ -99,8 +103,6 @@ See the [compatibility list](COMPATIBILITY.md) for the games we have tested.
 
 - Cloud saves for GOG and Epic games ([#1486](https://github.com/leolobato/playden-ps5/issues/1486),
   [#1482](https://github.com/leolobato/playden-ps5/issues/1482))
-- Epic DLC and language choice ([#1483](https://github.com/leolobato/playden-ps5/issues/1483),
-  [#1484](https://github.com/leolobato/playden-ps5/issues/1484))
 - GOG beta branches and older builds ([#1489](https://github.com/leolobato/playden-ps5/issues/1489))
 - EA app games from EA's own store, and more EA, Ubisoft and Rockstar games
   ([#1474](https://github.com/leolobato/playden-ps5/issues/1474))
@@ -141,8 +143,9 @@ you sign in:
 ## Requirements
 
 - **A jailbroken PS5** (for example with the WebKit autoloader). I test on firmware 13.60. Playden does not block
-  other firmware versions, and players run it on others. Firmware 14.00 to 14.42 needs Playden 0.14.0-beta.9 or newer:
-  a player confirmed 14.00, the newer ones are not confirmed yet. Please give your firmware in a test report.
+  other firmware versions, and players run it on others. Firmware 14.00 to 14.42 needs Playden 0.14.0 or newer.
+  Support there is new: some large games don't start yet, and Denuvo games don't run. Please give your firmware in a
+  test report.
 - **These payloads loaded after each boot:**
   - [kstuff](https://github.com/EchoStretch/kstuff-lite) — required. Without it, every game fails with error
     CE-100008-9. Denuvo games also need [kstuff-ng with Syscall User Dispatch](https://github.com/EchoStretch/kstuff-ng/pull/9) instead.
