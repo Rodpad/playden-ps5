@@ -3821,8 +3821,9 @@ class Render::Impl
         const bool cloud_newer = cloud.remote_latest > cloud.local_latest, here_newer = cloud.local_latest > cloud.remote_latest;
         line("Newest change", when(static_cast<std::int64_t>(cloud.remote_latest)), when(static_cast<std::int64_t>(cloud.local_latest)),
              conflict && cloud_newer ? newer : kText, conflict && here_newer ? newer : kText);
+        // When Playden last found both sides in step (a check counts, also with nothing to move): not when a save changed.
         // Synced before Playden kept the time: unknown, not never.
-        line("Last sync", cloud.last_sync > 0 ? when(cloud.last_sync) : cloud.first_sync ? "Never" : "—", "",
+        line("Last checked", cloud.last_sync > 0 ? when(cloud.last_sync) : cloud.first_sync ? "Never" : "—", "",
              cloud.last_sync > 0 ? kText : absent, kText);
         return y;
     }
