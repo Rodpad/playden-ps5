@@ -293,29 +293,41 @@ std::string link_speed_text(unsigned mbps) {
     return text;
 }
 
+// "the RTL8157 adapter", or what its USB ID says about it while its chip has not been read.
+std::string usb_ethernet_name(const LiveUsbEthernet& usb) {
+    if (!usb.chip.empty()) return "the " + usb.chip + " adapter";
+    if (usb.usb_id == "0bda:8156") return "the 2.5 Gb USB adapter";
+    if (usb.usb_id == "0bda:8157") return "the 5 Gb USB adapter";
+    if (usb.usb_id == "0bda:815a") return "the 10 Gb USB adapter";
+    return "the USB adapter";
+}
+
 // Settings › Downloads › USB ethernet adapter: what the adapter is doing, under its switch.
 std::string usb_ethernet_text(bool on, const LiveUsbEthernet& usb) {
-    const std::string own = " Downloads use the PS5's own network.";
+    const std::string fall = " Falling back to the PS5's built-in ethernet or Wi-Fi.";
+    const std::string needs = " It needs a Realtek RTL8156B, RTL8157 or RTL8159 chip.";
     if (!on) return "Off. Turn it on to download games through a 2.5, 5 or 10 Gb USB adapter.";
     const auto& state = usb.state;
-    if (state == "none") return "No supported adapter found. It needs a Realtek RTL8156B, RTL8157 or RTL8159 chip.";
+    const auto name = usb_ethernet_name(usb);
+    const auto cannot = "Cannot use " + name + " because ";
+    if (state == "none") return "No supported USB adapter found." + needs + " Using the PS5's built-in ethernet or Wi-Fi.";
     if (state == "unsupported")
-        return "This adapter" + (usb.usb_id.empty() ? std::string() : " (" + usb.usb_id + ")") +
-               " isn't supported. " + (usb.detail.empty() ? std::string() : usb.detail + " ") +
-               "It needs a Realtek RTL8156B, RTL8157 or RTL8159 chip.";
-    if (state == "busy") return "PS5Upload is using the adapter." + own;
-    if (state == "no_link") return "Adapter found, but no cable is connected." + own;
-    if (state == "no_address") return "Waiting for an address from your router." + own;
-    if (state == "failed") return "The adapter failed." + (usb.detail.empty() ? std::string() : " " + usb.detail) + own;
+        return "Cannot use this adapter" + (usb.usb_id.empty() ? std::string() : " (" + usb.usb_id + ")") +
+               " because it isn't supported." + (usb.detail.empty() ? std::string() : " " + usb.detail) + needs + fall;
+    if (state == "busy") return cannot + "it is in use by PS5Upload." + fall;
+    if (state == "no_link") return cannot + "no cable is connected." + fall;
+    if (state == "no_address") return cannot + "your router hasn't given it an address yet." + fall;
+    if (state == "failed") return cannot + "it failed." + (usb.detail.empty() ? std::string() : " " + usb.detail) + fall;
     if (state == "ready") {
-        if (usb.resting) return "The adapter's network has no internet." + own;
-        std::string text = "In use";
+        if (usb.resting) return cannot + "its network has no internet." + fall;
+        std::string text = "Using " + name;
         std::string parts;
-        for (const auto& part : {usb.chip, link_speed_text(usb.link_mbps), usb.ip})
+        for (const auto& part : {link_speed_text(usb.link_mbps), usb.ip})
             if (!part.empty()) parts += (parts.empty() ? "" : ", ") + part;
         return parts.empty() ? text + "." : text + ": " + parts;
     }
-    return "Starting the adapter." + own;  // off (not picked up yet), launching, starting, stopping
+    // off (not picked up yet), launching, starting, stopping
+    return "Starting " + name + ". Using the PS5's built-in ethernet or Wi-Fi until it is ready.";
 }
 
 std::string job_state_name(JobState state) {

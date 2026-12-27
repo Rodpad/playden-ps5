@@ -36,6 +36,9 @@ int adapter_main(void (*run)(struct adapter *adapter), int (*keep_looking)(void)
 /* A USB Ethernet adapter of a kind this can't drive, seen at the last look: its ID as
  * vendor << 16 | product, 0 for none. */
 uint32_t adapter_other(void);
+/* One look at the bus that changes nothing: the product ID of a supported adapter, or 0. For naming
+ * an adapter another program drives. */
+uint16_t adapter_present(void);
 /* A device-to-host request. Returns the bytes read, or -1. */
 int adapter_control_in(int fd, const uint8_t setup[8], uint8_t *data);
 int adapter_read_config(struct adapter *adapter, int index, uint8_t *data, size_t capacity);

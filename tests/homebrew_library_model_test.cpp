@@ -2652,34 +2652,47 @@ void usb_ethernet_setting() {
     activate(model, "settings-usb-ethernet");
     check(find_row(model, "settings-usb-ethernet")->selected && model.ExportPreferences().usb_ethernet,
           "and on again");
-    check(text({}) == "Starting the adapter. Downloads use the PS5's own network.", "starting");
-    check(text({"none"}) == "No supported adapter found. It needs a Realtek RTL8156B, RTL8157 or RTL8159 chip.",
+    const std::string fall = " Falling back to the PS5's built-in ethernet or Wi-Fi.";
+    check(text({}) == "Starting the USB adapter. Using the PS5's built-in ethernet or Wi-Fi until it is ready.", "starting");
+    check(text({"starting", "", "RTL8156B", "0bda:8156"}) ==
+              "Starting the RTL8156B adapter. Using the PS5's built-in ethernet or Wi-Fi until it is ready.",
+          "starting, once the chip is known");
+    check(text({"none"}) == "No supported USB adapter found. It needs a Realtek RTL8156B, RTL8157 or RTL8159 chip. Using the "
+                            "PS5's built-in ethernet or Wi-Fi.",
           "no adapter");
     check(text({"unsupported", "", "", "0bda:8153"}) ==
-              "This adapter (0bda:8153) isn't supported. It needs a Realtek RTL8156B, RTL8157 or RTL8159 chip.",
+              "Cannot use this adapter (0bda:8153) because it isn't supported. It needs a Realtek RTL8156B, RTL8157 or "
+              "RTL8159 chip." + fall,
           "an adapter with another chip is named");
     check(text({"unsupported", "This one is an RTL8156 (the first, without the B), version 0x7020.", "", "0bda:8156"}) ==
-              "This adapter (0bda:8156) isn't supported. This one is an RTL8156 (the first, without the B), version "
-              "0x7020. It needs a Realtek RTL8156B, RTL8157 or RTL8159 chip.",
+              "Cannot use this adapter (0bda:8156) because it isn't supported. This one is an RTL8156 (the first, without "
+              "the B), version 0x7020. It needs a Realtek RTL8156B, RTL8157 or RTL8159 chip." + fall,
           "the first RTL8156 is named");
-    check(text({"busy"}) == "PS5Upload is using the adapter. Downloads use the PS5's own network.", "PS5Upload has it");
-    check(text({"no_link", "", "RTL8157", "0bda:8157"}) ==
-              "Adapter found, but no cable is connected. Downloads use the PS5's own network.",
+    // While PS5Upload drives the adapter its chip can't be read: the USB ID says what it is.
+    check(text({"busy", "", "", "0bda:8156"}) == "Cannot use the 2.5 Gb USB adapter because it is in use by PS5Upload." + fall,
+          "PS5Upload has the 2.5 Gb adapter");
+    check(text({"busy", "", "", "0bda:8157"}) == "Cannot use the 5 Gb USB adapter because it is in use by PS5Upload." + fall,
+          "PS5Upload has the 5 Gb adapter");
+    check(text({"busy", "", "", "0bda:815a"}) == "Cannot use the 10 Gb USB adapter because it is in use by PS5Upload." + fall,
+          "PS5Upload has the 10 Gb adapter");
+    check(text({"busy"}) == "Cannot use the USB adapter because it is in use by PS5Upload." + fall,
+          "PS5Upload has an adapter that was not seen");
+    check(text({"no_link", "", "RTL8157", "0bda:8157"}) == "Cannot use the RTL8157 adapter because no cable is connected." + fall,
           "no cable");
     check(text({"no_address", "", "RTL8157", "0bda:8157", 5000}) ==
-              "Waiting for an address from your router. Downloads use the PS5's own network.",
+              "Cannot use the RTL8157 adapter because your router hasn't given it an address yet." + fall,
           "no address yet");
-    check(text({"ready", "", "RTL8157", "0bda:8157", 5000, "192.168.1.40"}) == "In use: RTL8157, 5 Gb, 192.168.1.40",
+    check(text({"ready", "", "RTL8157", "0bda:8157", 5000, "192.168.1.40"}) == "Using the RTL8157 adapter: 5 Gb, 192.168.1.40",
           "in use, with the chip, the link speed and the address");
-    check(text({"ready", "", "RTL8156B", "0bda:8156", 2500, "10.0.0.7"}) == "In use: RTL8156B, 2.5 Gb, 10.0.0.7",
+    check(text({"ready", "", "RTL8156B", "0bda:8156", 2500, "10.0.0.7"}) == "Using the RTL8156B adapter: 2.5 Gb, 10.0.0.7",
           "2.5 Gb");
-    check(text({"ready", "", "RTL8156B", "0bda:8156", 100, "10.0.0.7"}) == "In use: RTL8156B, 100 Mb, 10.0.0.7",
+    check(text({"ready", "", "RTL8156B", "0bda:8156", 100, "10.0.0.7"}) == "Using the RTL8156B adapter: 100 Mb, 10.0.0.7",
           "a slow link says so");
     check(text({"ready", "", "RTL8157", "0bda:8157", 5000, "192.168.1.40", true}) ==
-              "The adapter's network has no internet. Downloads use the PS5's own network.",
+              "Cannot use the RTL8157 adapter because its network has no internet." + fall,
           "a network without internet");
-    check(text({"failed", "Unplug it and plug it back in."}) ==
-              "The adapter failed. Unplug it and plug it back in. Downloads use the PS5's own network.",
+    check(text({"failed", "Unplug it and plug it back in.", "RTL8156B", "0bda:8156"}) ==
+              "Cannot use the RTL8156B adapter because it failed. Unplug it and plug it back in." + fall,
           "a failure with its reason");
     activate(model, "settings-usb-ethernet");
     check(!find_row(model, "settings-usb-ethernet")->selected && !model.ExportPreferences().usb_ethernet, "and off again");
