@@ -1862,7 +1862,7 @@ int main() {
                 usb_ethernet.SetEnabled(simulation.state().usb_ethernet);
                 const auto usb = usb_ethernet.Snapshot();
                 simulation.ApplyLiveUsbEthernet({usb.state, usb.detail, usb.chip, usb.usb_id, usb.link_mbps, usb.ip,
-                                                 playden::steam::SharedDownloadRoute().Resting()});
+                                                 playden::steam::SharedDownloadRoute().Resting(), usb.shared});
                 {
                     std::lock_guard lock(download_server_mutex);
                     download_server = simulation.state().download_server;

@@ -42,6 +42,7 @@ std::optional<UsbEthernetStatus> ParseUsbEthernetStatus(std::string_view text) {
     else if (key == "usb_id") status.usb_id = value == "0000:0000" ? std::string() : value;
     else if (key == "link_mbps") status.link_mbps = static_cast<unsigned>(std::strtoul(value.c_str(), nullptr, 10));
     else if (key == "ip") status.ip = value;
+    else if (key == "shared") status.shared = value == "1";
     else if (key == "end") whole = true;
   }
   if (!version || !whole || status.state.empty()) return std::nullopt;

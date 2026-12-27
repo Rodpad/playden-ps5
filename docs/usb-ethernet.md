@@ -23,18 +23,45 @@ the library, cloud saves, artwork, updates and web access stay on the PS5's own 
 Whenever the adapter can't carry a download (no cable, no address, a network without internet, the adapter unplugged),
 that download goes over the PS5's own network instead, and nothing has to be restarted.
 
-Only one program can drive the adapter. When PS5Upload's own USB ethernet is started, Playden lets go of the adapter
-within a second, says it cannot use the adapter because PS5Upload is using it, and downloads over the PS5's own network until PS5Upload's USB
-ethernet is turned off; it then takes the adapter back by itself within a few seconds. If PS5Upload's doesn't come up while Playden is open, start it once more, or turn Playden's setting
-off first. Without an adapter, or with one Playden can't drive, the row says so and nothing else changes.
+Without an adapter, or with one Playden can't drive, the row says so and nothing else changes.
+
+## With PS5Upload
+
+Only one program can drive the adapter, and [PS5Upload](https://github.com/phantomptr/ps5upload) starts its own
+daemon for it. Both work on one adapter with nothing to change in PS5Upload: Playden's daemon answers PS5Upload's helper
+in that daemon's place, and passes connections that arrive on the adapter for PS5Upload's ports on to PS5Upload, at the
+same address. The row then ends with "Shared with PS5Upload."
+
+- **PS5Upload started first.** Playden waits while PS5Upload's daemon carries any connection (a transfer, or the
+  desktop app connected through the adapter) and says it cannot use the adapter because PS5Upload is using it. Once that
+  daemon has carried nothing for ten seconds, Playden asks it to stop, as PS5Upload itself does, and takes the adapter;
+  PS5Upload finds Playden's daemon in its place. The adapter is away for about 20 seconds.
+- **Playden started first.** PS5Upload finds Playden's daemon and uses it.
+- **Playden closed.** Its daemon keeps running for PS5Upload until PS5Upload stops asking for the adapter.
+- **Rest mode.** Everything stops, as PS5Upload's own daemon does. After it, whichever program starts first has the
+  adapter and the other joins as above.
+
+PS5Upload gets the adapter back for itself, within seconds, when it asks for it (its USB ethernet turned off, a new
+build of it, a changed setting of its adapter), when the adapter gets no address from a router for 30 seconds or is set
+to a fixed address (a cable straight to a computer, which no download can use), or when Playden's daemon fails. Playden
+then waits at least 90 seconds, and longer each time in a row, before it takes the adapter again.
+
+While it is shared, PS5Upload's large packets and receive tuning are not in use: its transfers run with the usual
+packet size. Its status still reports them as asked for.
+
+On a console where PS5Upload's USB ethernet has never run, Playden cannot answer it (the key its helper writes is not
+there yet): PS5Upload's daemon then starts beside Playden's, which lets go of the adapter within a second and shares it
+once PS5Upload is idle.
 
 ## Known limits
 
 - Not tested on a console by its author yet. PS5Upload, whose driver this is, reports that its own development saw
   the console power off without explanation, and that an adapter can need to be unplugged and plugged back in between
   runs. If the row says the adapter failed, unplug it, plug it back in, and turn the setting off and on.
-- Playden stops the adapter when it quits, when the setting is turned off and when the console goes to rest. A
-  download that runs in rest mode uses the PS5's own network.
+- Playden stops the adapter when it quits and when the setting is turned off, unless PS5Upload is using it too, and
+  always when the console goes to rest. A download that runs in rest mode uses the PS5's own network.
+- Sharing with PS5Upload follows PS5Upload 14.0.9's daemon protocol. A later PS5Upload that changes it gets the adapter
+  for itself, as before, and Playden says it is in use by PS5Upload.
 - The adapter is not a network the PS5 itself knows: games, the PS5's own downloads and other homebrew don't use it.
 - IPv4 only, with an address from DHCP.
 - How fast a download is also depends on the store's servers and on how fast the console writes the game. Settings ›

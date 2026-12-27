@@ -15,6 +15,8 @@
 #include "perf.h"
 #include "protocol.h"
 #include "proxy.h"
+#include "shim.h"
+#include "fwd.h"
 #include "usbn_log.h"
 #include "vendor.h"
 
@@ -42,6 +44,12 @@
 #define LINGER_MS 15000L /* after the adapter's run ended, for Playden to read why */
 #define SLEEP_JUMP_S 10  /* the wall clock ran on while the monotonic one stood: the console slept */
 #define QUIT_GRACE_MS 20000L /* a stop stuck in a USB request ends the process instead */
+#define HELPER_ACTIVE_MS 10000L /* PS5Upload's helper asks every 2 s while it wants the adapter */
+#define PEER_IDLE_POLLS 5       /* 2 s apart: PS5Upload's own daemon carried nothing all that time */
+#define PEER_QUIT_WAIT_MS 6000L
+#define NO_ROUTER_MS 30000L /* a link without a router's address for this long: PS5Upload's own daemon serves it better */
+#define ASIDE_BASE_S 90     /* after PS5Upload was given the adapter back, before it may be taken again */
+#define ASIDE_MAX_S 1800
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct {
@@ -49,7 +57,10 @@ static struct {
     char detail[160];
     enum rtl_chip chip;
     int have_chip, have_lease;
-    uint16_t product;
+    uint16_t product, version;
+    struct net_lease any_lease; /* a link-local one too: PS5Upload's status names it */
+    int have_any;
+    long long started_ms;
     struct usbn_link link;
     struct net_lease lease;
     long long last_request_ms;
@@ -91,6 +102,12 @@ static void on_rest(void)
     stop_for("the console is going to rest");
 }
 
+static void on_fwd_down(int err)
+{
+    (void)err;
+    on_rest();
+}
+
 static void set_state(const char *state, const char *detail)
 {
     pthread_mutex_lock(&g_mu);
@@ -106,20 +123,186 @@ static const char *chip_name(enum rtl_chip chip)
 
 /* ---- the control port ---------------------------------------------------------- */
 
+/* ---- PS5Upload's side (shim.h) ---------------------------------------------------- */
+
+static int g_shim_on;
+/* PS5Upload gets the adapter back: its helper asked this daemon to stop, wants what only its own
+ * daemon does, or cannot be answered. */
+static volatile sig_atomic_t g_aside;
+static const char *g_aside_why = "";
+static int g_refused;
+
+/* PS5Upload's helper is asking: it counts on this daemon for the adapter. */
+static int helper_active(void)
+{
+    long long last = shim_last_request_ms();
+
+    return g_shim_on && last && mono_ms() - last < HELPER_ACTIVE_MS;
+}
+
+static void stand_aside(const char *why)
+{
+    if (g_aside) return;
+    g_aside_why = why;
+    g_aside = 1;
+}
+
+/* "<when> <how often lately>": each time in a row doubles the wait, so the two programs never pass
+ * the adapter back and forth. */
+static void aside_read(long long *when, int *count)
+{
+    char text[48] = "";
+    int fd = open(USBNET_ASIDE_PATH, O_RDONLY | O_NOFOLLOW);
+
+    *when = 0;
+    *count = 0;
+    if (fd < 0) return;
+    if (read(fd, text, sizeof text - 1) > 0 && sscanf(text, "%lld %d", when, count) != 2) *when = 0, *count = 0;
+    close(fd);
+    if (*count < 0 || *count > 64) *count = 64;
+}
+
+static long long aside_wait_s(int count)
+{
+    long long wait = ASIDE_BASE_S;
+
+    while (--count > 0 && wait < ASIDE_MAX_S) wait *= 2;
+    return wait < ASIDE_MAX_S ? wait : ASIDE_MAX_S;
+}
+
+/* Seconds until the adapter may be taken where PS5Upload may want it. */
+static long long aside_left_s(void)
+{
+    long long when, now = (long long)time(NULL), left;
+    int count;
+
+    aside_read(&when, &count);
+    if (!count || now < when) return 0; /* the clock was set back: no wait can be told */
+    left = when + aside_wait_s(count) - now;
+    return left > 0 ? left : 0;
+}
+
+static void aside_note(void)
+{
+    long long when, now = (long long)time(NULL);
+    char text[48];
+    int count, fd, n;
+
+    aside_read(&when, &count);
+    if (!count || now < when || now - when > 2 * aside_wait_s(count)) count = 0;
+    n = snprintf(text, sizeof text, "%lld %d\n", now, count + 1);
+    fd = open(USBNET_ASIDE_PATH, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0666);
+    if (fd < 0) return;
+    if (n > 0 && write(fd, text, (size_t)n) != n) say("the wait before the adapter is taken again was not noted");
+    close(fd);
+}
+
+static const char *chip_name(enum rtl_chip chip);
+
+/* Called from the shim's thread. Playden's state names are PS5Upload's, but for the ones its helper
+ * takes for an adapter it must never try again ("none", "unsupported"): it gets the adapter back
+ * instead, and judges for itself. */
+static void shim_status(struct shim_status *out)
+{
+    static struct net_lease lease;
+    struct net_counts counts;
+    const char *state;
+
+    net_counts(&counts);
+    fwd_get_status(out->fwd);
+    pthread_mutex_lock(&g_mu);
+    state = g.state;
+    if (strcmp(state, USBNET_ST_READY) && strcmp(state, USBNET_ST_NO_LINK) && strcmp(state, USBNET_ST_NO_ADDRESS) &&
+        strcmp(state, USBNET_ST_FAILED))
+        state = USBNET_ST_STARTING;
+    lease = g.any_lease;
+    out->state = state;
+    out->why = "";
+    out->chip = g.have_chip ? chip_name(g.chip) : "";
+    out->product = g.product;
+    out->version = g.version;
+    out->max_mbps = !g.have_chip ? 0 : g.chip == RTL_8159 ? 10000 : g.chip == RTL_8157 ? 5000 : 2500;
+    out->link_mbps = g.link.up ? g.link.mbps : 0;
+    out->ip = g.have_any ? lease.ip : "";
+    out->mask = g.have_any ? lease.mask : "";
+    out->gateway = g.have_any ? lease.gateway : "";
+    out->source = g.have_any && lease.source ? lease.source : "";
+    out->lease_s = g.have_any ? lease.lease_seconds : 0;
+    out->uptime_s = (mono_ms() - g.started_ms) / 1000;
+    pthread_mutex_unlock(&g_mu);
+    out->rx_frames = counts.rx_frames;
+    out->tx_frames = counts.tx_frames;
+    out->rx_bytes = counts.rx_bytes;
+    out->tx_bytes = counts.tx_bytes;
+    out->rx_drops = counts.rx_drops;
+    out->rx_kib = vnd_rx_kib();
+    out->rx_buffers = vnd_rx_buffers();
+    g_refused = 0;
+}
+
+static void shim_config(int minion, const char *ip, const char *mask, const char *gateway)
+{
+    (void)mask;
+    (void)gateway;
+    fwd_set_minion(minion);
+    /* An address set by hand is for a cable straight to a computer, which no download can use. */
+    if (ip[0]) stand_aside("PS5Upload sets the adapter's address itself");
+}
+
+static void shim_quit(void)
+{
+    stand_aside("PS5Upload asked for the adapter");
+}
+
+static void shim_refused(void)
+{
+    if (++g_refused >= 3) stand_aside("PS5Upload's helper cannot be answered");
+}
+
+static void on_rest(void);
+
+static int shim_on(void)
+{
+    static const struct shim_hooks hooks = {shim_status, shim_config, shim_quit, shim_refused, on_rest};
+    struct shim_key key;
+    int ok = shim_key_load_from(USBNET_PS5UPLOAD_KEY_PATH, &key) == 0;
+
+    memset(&key, 0, sizeof key);
+    /* Without its key the helper could not be answered, and it starts no daemon of its own while
+     * something it cannot name holds the port. */
+    if (!ok || shim_start(USBNET_PS5UPLOAD_PORT, USBNET_PS5UPLOAD_KEY_PATH, &hooks) != 0) return -1;
+    g_shim_on = 1;
+    say("answering PS5Upload's helper too");
+    return 0;
+}
+
+/* The port closed, which PS5Upload's helper waits for before it starts its own daemon: only once
+ * the adapter was let go. */
+static void shim_off(void)
+{
+    int counted = helper_active() || g_aside;
+
+    if (!g_shim_on) return;
+    if (counted) aside_note();
+    shim_stop();
+    g_shim_on = 0;
+    if (g_aside) say("PS5Upload has the adapter back: %s", g_aside_why);
+}
+
 static int status_text(char *out, size_t cap)
 {
     struct proxy_status proxy;
     uint32_t id;
-    int n;
+    int n, shared = helper_active();
 
     proxy_get_status(&proxy);
     pthread_mutex_lock(&g_mu);
     id = g.product ? 0x0bdau << 16 | g.product : adapter_other();
     n = snprintf(out, cap,
-                 "protocol=%d\nstate=%s\ndetail=%s\nchip=%s\nusb_id=%04x:%04x\nlink_mbps=%u\nip=%s\nlinks=%u\nrx_bytes=%llu\nend=1\n",
+                 "protocol=%d\nstate=%s\ndetail=%s\nchip=%s\nusb_id=%04x:%04x\nlink_mbps=%u\nip=%s\nlinks=%u\nrx_bytes=%llu\nshared=%d\nend=1\n",
                  USBNET_PROTOCOL, g.state, g.detail, g.have_chip ? chip_name(g.chip) : "", (unsigned)(id >> 16),
                  (unsigned)(id & 0xffff), g.link.up ? g.link.mbps : 0, g.have_lease ? g.lease.ip : "", proxy.links,
-                 (unsigned long long)proxy.rx_bytes);
+                 (unsigned long long)proxy.rx_bytes, shared);
     pthread_mutex_unlock(&g_mu);
     return n > 0 && (size_t)n < cap ? n : 0;
 }
@@ -144,7 +327,9 @@ static void handle(int fd)
         pthread_mutex_unlock(&g_mu);
         n = status_text(out, sizeof out);
     } else if (!strncmp(line, "quit\n", 5)) {
-        stop_for("asked to stop");
+        /* PS5Upload still counts on the adapter: it is served until its helper stops asking. */
+        if (helper_active()) say("Playden asked to stop; PS5Upload is still served");
+        else stop_for("asked to stop");
         n = snprintf(out, sizeof out, "end=1\n");
     }
     if (n > 0) (void)send(fd, out, (size_t)n, 0);
@@ -232,14 +417,42 @@ static int ps5upload_has_it(void)
 
 static int g_yielded;
 
+/* Nobody asks any more: not Playden, and not PS5Upload's helper. */
 static int silent(void)
 {
+    long long now = mono_ms(), helper = g_shim_on ? shim_last_request_ms() : 0;
     int result;
 
     pthread_mutex_lock(&g_mu);
-    result = mono_ms() - g.last_request_ms > USBNET_SILENT_S * 1000LL;
+    result = now - g.last_request_ms > USBNET_SILENT_S * 1000LL;
     pthread_mutex_unlock(&g_mu);
-    return result;
+    return result && (!helper || now - helper > USBNET_SILENT_S * 1000LL);
+}
+
+/* What PS5Upload's own daemon says of itself: 0 with *idle set, -2 when nothing listens. */
+static int peer_look(int *idle)
+{
+    static char reply[16 * 1024];
+    struct shim_peer peer;
+    int rc = shim_peer_ask(USBNET_PS5UPLOAD_PORT, USBNET_PS5UPLOAD_KEY_PATH, "status", reply, sizeof reply);
+
+    *idle = rc == 0 && shim_peer_parse(reply, &peer) == 0 && shim_peer_idle(&peer);
+    return rc;
+}
+
+/* PS5Upload's own daemon, idle, is asked to stop as its helper would ask it. 0 once its port closed. */
+static int peer_retire(void)
+{
+    static char reply[256];
+    long long until = mono_ms() + PEER_QUIT_WAIT_MS;
+
+    say("PS5Upload's adapter daemon is idle: asking it to stop, to serve both");
+    if (shim_peer_ask(USBNET_PS5UPLOAD_PORT, USBNET_PS5UPLOAD_KEY_PATH, "quit", reply, sizeof reply) != 0) return -1;
+    while (mono_ms() < until && !g_stop) {
+        usleep(100000);
+        if (!ps5upload_has_it()) return 0;
+    }
+    return -1;
 }
 
 /* ---- the adapter ------------------------------------------------------------------- */
@@ -248,10 +461,31 @@ static int silent(void)
 static int keep_looking(void)
 {
     static int looked;
-    int named = 0;
+    int named = 0, idle_polls = 0;
 
-    if (silent()) stop_for("no word from Playden");
-    while (!g_stop && ps5upload_has_it()) {
+    /* Until the adapter is free: PS5Upload's own daemon has it, or was just given it back. */
+    while (!g_shim_on) {
+        int idle = 0, rc;
+
+        if (silent()) stop_for("no word from Playden");
+        if (g_stop) return 0;
+        rc = peer_look(&idle);
+        if (rc == -2) {
+            struct shim_key key;
+            int has_key = shim_key_load_from(USBNET_PS5UPLOAD_KEY_PATH, &key) == 0;
+
+            memset(&key, 0, sizeof key);
+            /* No PS5Upload on this console, as far as can be told: the adapter is Playden's alone,
+             * and PS5Upload's daemon takes it if it ever starts (run_network). */
+            if (!has_key) break;
+            if (aside_left_s() == 0 && shim_on() == 0) break;
+        } else if (idle && aside_left_s() == 0) {
+            /* A transfer that starts now still finds a daemon: this one, some seconds later. */
+            if (++idle_polls >= PEER_IDLE_POLLS && peer_retire() == 0 && shim_on() == 0) break;
+            if (idle_polls >= PEER_IDLE_POLLS) idle_polls = 0;
+        } else {
+            idle_polls = 0;
+        }
         /* Which adapter it has, for Playden to name: read once, without touching it again. */
         if (!named) {
             uint16_t product = adapter_present();
@@ -263,9 +497,9 @@ static int keep_looking(void)
         }
         set_state(USBNET_ST_BUSY, "");
         sleep(2);
-        if (silent()) stop_for("no word from Playden");
     }
-    if (g_stop) return 0;
+    if (silent()) stop_for("no word from Playden or PS5Upload");
+    if (g_stop || g_aside) return 0;
     /* "none" only once the bus was looked at: Playden takes it for a daemon that runs well. */
     if (looked) set_state(adapter_other() ? USBNET_ST_UNSUPPORTED : USBNET_ST_NONE, "");
     looked = 1;
@@ -274,7 +508,7 @@ static int keep_looking(void)
 
 static int stopping(void)
 {
-    return g_stop || vnd_gone();
+    return g_stop || g_aside || vnd_gone();
 }
 
 /* Waits for the chip's fastest rate, which a link that comes up slower can still reach while
@@ -299,10 +533,12 @@ static int wait_for_link(void)
 /* Once a second: the PHY, the address, the state, and whether the proxy takes connections. */
 static void watch(long long now, char ip[16])
 {
+    static long long no_router_since;
+    static char served[16];
     struct net_lease lease;
     const char *state;
     uint16_t status = 0;
-    int have, ok = vnd_regs_read_phy(&status) == 0, changed;
+    int have, any, serve, ok = vnd_regs_read_phy(&status) == 0, changed;
 
     pthread_mutex_lock(&g_mu);
     changed = usbn_link_phy(&g.link, ok, status);
@@ -316,16 +552,35 @@ static void watch(long long now, char ip[16])
     } else if (changed == 2) {
         say("link now %u Mbit/s", g.link.mbps);
     }
-    have = net_address(&lease) == 0;
+    any = have = net_address(&lease) == 0;
     /* An address lwIP gave itself reaches nothing on the internet. */
     if (have && !strcmp(lease.source, "link-local")) have = 0;
     pthread_mutex_lock(&g_mu);
     state = usbn_link_state(&g.link, have, now);
     g.lease = lease;
     g.have_lease = have;
+    g.any_lease = lease;
+    g.have_any = any;
     g.state = state;
     pthread_mutex_unlock(&g_mu);
     proxy_set_open(!strcmp(state, USBNET_ST_READY));
+    /* PS5Upload's ports, on the adapter's address, only while its helper asks. */
+    serve = have && helper_active();
+    if (served[0] && (!serve || strcmp(lease.ip, served))) {
+        fwd_stop();
+        served[0] = '\0';
+    }
+    if (serve && !served[0]) {
+        if (fwd_start(lease.ip) == 0) snprintf(served, sizeof served, "%s", lease.ip);
+        else say("PS5Upload's ports could not be opened on the adapter");
+    }
+    /* A link and no router: a cable straight to a computer, which PS5Upload's own daemon serves. */
+    if (g.link.up && !have && helper_active()) {
+        if (!no_router_since) no_router_since = now;
+        if (now - no_router_since > NO_ROUTER_MS) stand_aside("no router answers on the adapter");
+    } else {
+        no_router_since = 0;
+    }
     if (have && strcmp(lease.ip, ip)) {
         say("address %s from %s", lease.ip, lease.source);
         snprintf(ip, 16, "%s", lease.ip);
@@ -381,19 +636,21 @@ static void run_network(void)
             watch(now, ip);
         }
         perf_tick(now);
-        if (silent()) stop_for("no word from Playden");
-        /* PS5Upload's own adapter daemon was started: the adapter is its from here. */
-        if (ps5upload_has_it()) {
+        if (silent()) stop_for("no word from Playden or PS5Upload");
+        /* PS5Upload's own adapter daemon was started, by a helper this one could not answer: the
+         * adapter is its from here. */
+        if (!g_shim_on && ps5upload_has_it()) {
             g_yielded = 1;
             break;
         }
         usleep(TICK_MS * 1000);
     }
-    say("serving ended: %s", g_yielded ? "PS5Upload takes the adapter" : vnd_gone() ? "the adapter was lost" : g_stop_why);
-    set_state(g_yielded ? USBNET_ST_BUSY : USBNET_ST_STOPPING, "");
+    say("serving ended: %s", g_yielded ? "PS5Upload takes the adapter" : g_aside ? g_aside_why : vnd_gone() ? "the adapter was lost" : g_stop_why);
+    set_state(g_yielded || g_aside ? USBNET_ST_BUSY : USBNET_ST_STOPPING, "");
     checkpoint();
     proxy_set_open(0);
     proxy_stop();
+    fwd_stop();
     net_stop();
 }
 
@@ -434,6 +691,9 @@ static void run(struct adapter *a)
     set_state(USBNET_ST_STARTING, "");
     checkpoint();
     version = vnd_regs_read_version(a->fd);
+    pthread_mutex_lock(&g_mu);
+    g.version = version;
+    pthread_mutex_unlock(&g_mu);
     if (rtl_identify_target(&device, version, &chip) != 0) {
         const char *found = rtl_version_chip(version);
         char why[128];
@@ -513,7 +773,7 @@ int main(void)
 {
     struct sigaction sa;
     long long ended;
-    int fd;
+    int fd, ran_out = 0;
 
 #ifdef SYS_thr_set_name
     (void)syscall(SYS_thr_set_name, -1, USBNET_NAME);
@@ -532,13 +792,21 @@ int main(void)
         if (fd > STDERR_FILENO) close(fd);
     }
     g.state = USBNET_ST_STARTING;
-    g.last_request_ms = mono_ms();
+    g.last_request_ms = g.started_ms = mono_ms();
     if (ctl_start() != 0) return 1; /* another one runs */
     usbn_log_open();
     proxy_set_down_hook(on_rest);
+    fwd_set_down_hook(on_fwd_down);
     checkpoint();
     (void)adapter_main(run, keep_looking);
-    if (!g_yielded && (adapter_gone || vnd_gone())) set_state(USBNET_ST_FAILED, "It stopped answering. Unplug it and plug it back in.");
+    /* Whatever ended the run, PS5Upload's helper finds its port free and starts its own daemon. */
+    if (g_shim_on && !g_stop && !g_aside) {
+        stand_aside("the adapter's run ended");
+        ran_out = 1;
+    }
+    shim_off();
+    if (g_aside && !ran_out) set_state(USBNET_ST_BUSY, "");
+    else if (!g_yielded && (adapter_gone || vnd_gone())) set_state(USBNET_ST_FAILED, "It stopped answering. Unplug it and plug it back in.");
     say("adapter run over: %s %s", g.state, g.detail);
     checkpoint();
     ended = mono_ms();

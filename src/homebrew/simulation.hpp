@@ -100,6 +100,7 @@ struct LiveUsbEthernet {
     unsigned link_mbps = 0;
     std::string ip;
     bool resting = false;  // ready, but its network failed several downloads: they use the console's for now
+    bool shared = false;   // PS5Upload is served on the same adapter
     bool operator==(const LiveUsbEthernet&) const = default;
 };
 enum class JobState { Queued, Downloading, Pausing, Paused, Verifying, Downloaded, Failed, Cancelled, Interrupted };

@@ -7,9 +7,11 @@ The USB Ethernet daemon is part of Playden (GPL-3.0-or-later, see ../../LICENSE)
 https://github.com/phantomptr/ps5upload (`payload/usbnet`, ps5u-usbnet). The adapter driver, the lwIP port and the link
 bring-up are its files, taken with their headers, which name each file's origin. Changed here: finding the adapter
 (`adapter.c`: no time limit, and adapters that can't be driven are named), the lwIP options (`lwipopts.h`: a larger
-receive window and pool, for downloads), the log (`usbn_log.c`: Playden's log folder) and `link.c` (no forwarding of
-PS5Upload's ports). `main.c`, `proxy.c`, `lwip_io.c` and `protocol.h` are Playden's: where PS5Upload joins connections
-that come in on the adapter to its own daemon, this one carries Playden's downloads out through it.
+receive window and pool, for downloads) and the log (`usbn_log.c`: Playden's log folder). `fwd.c` and `fwd_lwip.c`
+are its forwarding of PS5Upload's own ports, unchanged but for an include. `main.c`, `proxy.c`, `lwip_io.c`, `shim.c`
+and `protocol.h` are Playden's: besides joining connections that come in on the adapter to PS5Upload, as its daemon
+does, this one carries Playden's downloads out through it, and answers PS5Upload's helper in its daemon's protocol
+(`shim.c`, written from PS5Upload's `payload/include/usbnet_proto.h`) so that both programs can use one adapter.
 
 ## tom-ps5-usbnet — GPL-3.0-or-later
 
