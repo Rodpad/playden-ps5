@@ -24,8 +24,8 @@ Whenever the adapter can't carry a download (no cable, no address, a network wit
 that download goes over the PS5's own network instead, and nothing has to be restarted.
 
 Only one program can drive the adapter. When PS5Upload's own USB ethernet is started, Playden lets go of the adapter
-within a second, says "PS5Upload is using the adapter" and downloads over the PS5's own network until PS5Upload's USB
-ethernet is stopped. If PS5Upload's doesn't come up while Playden is open, start it once more, or turn Playden's setting
+within a second, says it cannot use the adapter because PS5Upload is using it, and downloads over the PS5's own network until PS5Upload's USB
+ethernet is turned off; it then takes the adapter back by itself within a few seconds. If PS5Upload's doesn't come up while Playden is open, start it once more, or turn Playden's setting
 off first. Without an adapter, or with one Playden can't drive, the row says so and nothing else changes.
 
 ## Known limits

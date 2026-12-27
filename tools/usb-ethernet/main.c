@@ -248,9 +248,19 @@ static int silent(void)
 static int keep_looking(void)
 {
     static int looked;
+    int named = 0;
 
     if (silent()) stop_for("no word from Playden");
     while (!g_stop && ps5upload_has_it()) {
+        /* Which adapter it has, for Playden to name: read once, without touching it again. */
+        if (!named) {
+            uint16_t product = adapter_present();
+
+            named = 1;
+            pthread_mutex_lock(&g_mu);
+            g.product = product;
+            pthread_mutex_unlock(&g_mu);
+        }
         set_state(USBNET_ST_BUSY, "");
         sleep(2);
         if (silent()) stop_for("no word from Playden");

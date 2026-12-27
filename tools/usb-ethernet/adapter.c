@@ -166,6 +166,26 @@ static int probe_node(const char *path, struct adapter *a)
     return found;
 }
 
+uint16_t adapter_present(void)
+{
+    char path[32];
+    int bus, addr;
+
+    for (bus = 0; bus < N_BUS; bus++)
+        for (addr = 2; addr < N_ADDR; addr++) {
+            struct usb_device_descriptor dd;
+            int fd, ok;
+
+            snprintf(path, sizeof path, "/dev/ugen%d.%d", bus, addr);
+            fd = open(path, O_RDONLY | O_NONBLOCK);
+            if (fd < 0) continue;
+            ok = ioctl(fd, USB_GET_DEVICE_DESC, &dd) == 0;
+            close(fd);
+            if (ok && is_target(&dd)) return UGETW(dd.idProduct);
+        }
+    return 0;
+}
+
 static int find_adapter(struct adapter *a, int (*keep_looking)(void))
 {
     char path[32];
