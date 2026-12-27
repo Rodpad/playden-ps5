@@ -91,6 +91,17 @@ struct LiveWebAccess {
     std::size_t paired_browsers = 0;  // browsers paired now, remembered or not (also while web access is off)
     bool operator==(const LiveWebAccess&) const = default;
 };
+// The USB Ethernet adapter as the PS5 app reports it (ps5::UsbEthernet).
+struct LiveUsbEthernet {
+    std::string state = "off";  // ps5::UsbEthernetStatus::state
+    std::string detail;
+    std::string chip;
+    std::string usb_id;
+    unsigned link_mbps = 0;
+    std::string ip;
+    bool resting = false;  // ready, but its network failed several downloads: they use the console's for now
+    bool operator==(const LiveUsbEthernet&) const = default;
+};
 enum class JobState { Queued, Downloading, Pausing, Paused, Verifying, Downloaded, Failed, Cancelled, Interrupted };
 enum class JobStage { Download, Verify, Install, Uninstall };
 enum class SessionState { Idle, Preparing, Launching, Running, Stopping, Failed, Crashed };
@@ -1327,6 +1338,7 @@ struct State {
     // The language games are downloaded in, as Steam names its depot languages ("german").
     std::string content_language{playden::steam::kDefaultContentLanguage};
     bool downloads_slow_network = false;  // 8 download pieces at a time instead of 4 (Settings › Downloads)
+    bool usb_ethernet = false;  // downloads through a USB Ethernet adapter (Settings › Downloads)
     // Empty: Steam default (Steam's order); kFastestDownloadServer: Fastest (raced at each download); otherwise
     // the chosen provider's stable identifier.
     std::string download_server;
@@ -1665,6 +1677,8 @@ public:
     [[nodiscard]] std::vector<std::string> TakeSelfUpdateRequests();
     void ApplyLiveDownloadServers(const LiveDownloadServers& snapshot);
     void ApplyLiveWebAccess(const LiveWebAccess& snapshot);
+    // Settings › Downloads shows the adapter's switch once this was called: only the PS5 app can drive one.
+    void ApplyLiveUsbEthernet(const LiveUsbEthernet& snapshot);
     // Quit Playden from outside the UI (web access). A game being prepared or queued is waited for, with the
     // dialog the TV shows then, since nobody may be in front of the TV to see a half-made title.
     void RequestQuit();
@@ -2578,6 +2592,7 @@ private:
     bool preferences_load_pending_ = false;
     bool preferences_loaded_ = false;
     LiveWebAccess web_access_;
+    std::optional<LiveUsbEthernet> usb_ethernet_;
     bool forget_web_browsers_ = false;
     bool preferences_load_may_apply_ = false;
     bool preferences_load_failed_ = false;

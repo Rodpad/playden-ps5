@@ -263,6 +263,7 @@ FetchKind FetchBody(Transport& transport, const std::vector<Source>& sources, co
     request.connect_timeout_ms = kChunkConnectTimeoutMs;
     request.stall_timeout_ms = kChunkStallTimeoutMs;
     request.max_response_bytes = cap;
+    request.download = true;
     request.headers.emplace_back("User-Agent", kUserAgent);
     request.body_sink = [&](const std::uint8_t* data, std::size_t size) {
       hash.Update(data, size);

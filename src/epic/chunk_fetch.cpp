@@ -168,6 +168,7 @@ ChunkFetchResult FetchAndDecodeChunk(Transport& transport, const std::vector<std
     req.depot_manifest = true;  // allows > 8 MiB responses up to max_response_bytes
     const std::size_t cap = ChunkResponseCap(spec);
     req.max_response_bytes = cap;
+    req.download = true;
 
     auto resp = transport(req, cancel);
     if (cancel.load() || resp.error == steam::HttpError::kCanceled) {

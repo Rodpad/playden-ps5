@@ -149,6 +149,7 @@ endif()
 
 add_library(playden_steam_http STATIC
     "${CMAKE_SOURCE_DIR}/src/steam/backend/http_client.cpp"
+    "${CMAKE_SOURCE_DIR}/src/steam/backend/download_route.cpp"
     "${CMAKE_SOURCE_DIR}/src/steam/backend/ws_client.cpp"
     "${CMAKE_SOURCE_DIR}/src/steam/backend/native_network.cpp")
 target_include_directories(playden_steam_http PUBLIC "${CMAKE_SOURCE_DIR}/src")
@@ -312,12 +313,24 @@ function(playden_register_steam_backend_tests)
 
         # #809: a client made while the native network check fails checks again on its next request.
         add_executable(http_client_network_retry_test "${CMAKE_SOURCE_DIR}/tests/http_client_network_retry_test.cpp"
-            "${CMAKE_SOURCE_DIR}/src/steam/backend/http_client.cpp")
+            "${CMAKE_SOURCE_DIR}/src/steam/backend/http_client.cpp"
+            "${CMAKE_SOURCE_DIR}/src/steam/backend/download_route.cpp")
         target_include_directories(http_client_network_retry_test PRIVATE "${CMAKE_SOURCE_DIR}/src")
         target_compile_features(http_client_network_retry_test PRIVATE cxx_std_17)
         target_link_libraries(http_client_network_retry_test PRIVATE playden_curl_8_22 Threads::Threads)
         add_test(NAME http_client_network_retry COMMAND http_client_network_retry_test)
         set_tests_properties(http_client_network_retry PROPERTIES TIMEOUT 15)
+
+        # Downloads through the USB Ethernet daemon's proxy (tools/usb-ethernet/proxy.c), with the host's sockets
+        # standing in for the adapter's lwIP, and back on the console's network when the adapter fails.
+        add_executable(usb_ethernet_proxy_test "${CMAKE_SOURCE_DIR}/tests/usb_ethernet_proxy_test.cpp"
+            "${CMAKE_SOURCE_DIR}/tests/usb_ethernet_proxy_host.c" "${CMAKE_SOURCE_DIR}/tools/usb-ethernet/proxy.c")
+        target_include_directories(usb_ethernet_proxy_test PRIVATE "${CMAKE_SOURCE_DIR}/tools/usb-ethernet")
+        target_link_libraries(usb_ethernet_proxy_test PRIVATE playden_steam_http)
+        add_test(NAME usb_ethernet_proxy
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/http_fixture_server.py"
+                "$<TARGET_FILE:usb_ethernet_proxy_test>" "${CMAKE_SOURCE_DIR}/tests/fixtures/http")
+        set_tests_properties(usb_ethernet_proxy PROPERTIES TIMEOUT 60)
 
         # #50: an upload must reach the server once when a TLS 1.3 ticket arrives while its write is blocked.
         add_executable(http_upload_ticket_test "${CMAKE_SOURCE_DIR}/tests/http_upload_ticket_test.cpp")

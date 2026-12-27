@@ -93,6 +93,9 @@ struct HttpRequest {
   // or *>", the unit in any case); empty: not checked. A response that names another range, or none, is kept as an
   // error's is (HttpResponse::range_mismatch), and the sink never sees a byte of it.
   std::string sink_range;
+  // Game content: goes through a USB Ethernet adapter while Playden has one (SharedDownloadRoute). A try that fails
+  // there without a byte for the sink is made again on the console's own network within the same Perform.
+  bool download = false;
 };
 
 struct HttpTiming {

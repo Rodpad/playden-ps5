@@ -44,6 +44,7 @@ Failure TryOnce(Transport& transport, const std::string& url, const DepotChunk& 
   request.timeout_ms = 0;
   request.connect_timeout_ms = kChunkConnectTimeoutMs;
   request.stall_timeout_ms = kChunkStallTimeoutMs;
+  request.download = true;
   // One byte past compressedSize reaches the sink, which stops it; more than that is the client's own refusal.
   request.max_response_bytes = static_cast<std::size_t>(
       chunk.compressed_size < steam::kMaxHttpStreamResponseBytes ? chunk.compressed_size + 1
@@ -127,6 +128,7 @@ Failure TryRange(Transport& transport, const std::string& url, const std::string
   request.timeout_ms = 0;
   request.connect_timeout_ms = kChunkConnectTimeoutMs;
   request.stall_timeout_ms = kChunkStallTimeoutMs;
+  request.download = true;
   // A server that ignores Range answers 200 with the whole blob: the client stops it after `length` bytes.
   request.max_response_bytes = static_cast<std::size_t>(length);
   std::uint64_t received = 0;

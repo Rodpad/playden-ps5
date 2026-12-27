@@ -2626,6 +2626,68 @@ std::vector<std::string> installed_order(const Simulation& model) {
     return order;
 }
 
+// Settings › Downloads › USB ethernet adapter: the switch and what it says about the adapter.
+void usb_ethernet_setting() {
+    auto model = make_live();
+    model.UpdateAccount({AuthState::SignedIn, "123", "Synthetic", {}, {}, true});
+    model.action("l1");
+    check(model.state().navigation.route == Route::Settings, "Settings opens");
+    // USB ethernet adapter: only where an adapter can be driven (the PS5 app reports one), off by default.
+    check(!find_row(model, "settings-usb-ethernet"), "no adapter row on a host that can't drive one");
+    using playden::homebrew::LiveUsbEthernet;
+    const auto text = [&](LiveUsbEthernet usb) {
+        model.ApplyLiveUsbEthernet(usb);
+        return find_row(model, "settings-usb-ethernet")->subtitle;
+    };
+    model.ApplyLiveUsbEthernet({});
+    const auto* usb = find_row(model, "settings-usb-ethernet");
+    check(usb && usb->section == "Downloads" && usb->title == "USB ethernet adapter" && !usb->selected &&
+              !model.ExportPreferences().usb_ethernet,
+          "the adapter is off by default");
+    check(usb->subtitle == "Downloads games through a 2.5, 5 or 10 Gb USB adapter. Experimental.",
+          "off, the row says what it is for");
+    activate(model, "settings-usb-ethernet");
+    check(find_row(model, "settings-usb-ethernet")->selected && model.ExportPreferences().usb_ethernet,
+          "the toggle turns the adapter on");
+    check(text({}) == "Starting the adapter. Downloads use the PS5's own network.", "starting");
+    check(text({"none"}) == "No supported adapter found. It needs a Realtek RTL8156B, RTL8157 or RTL8159 chip.",
+          "no adapter");
+    check(text({"unsupported", "", "", "0bda:8153"}) ==
+              "This adapter (0bda:8153) isn't supported. It needs a Realtek RTL8156B, RTL8157 or RTL8159 chip.",
+          "an adapter with another chip is named");
+    check(text({"unsupported", "This one is an RTL8156 (the first, without the B), version 0x7020.", "", "0bda:8156"}) ==
+              "This adapter (0bda:8156) isn't supported. This one is an RTL8156 (the first, without the B), version "
+              "0x7020. It needs a Realtek RTL8156B, RTL8157 or RTL8159 chip.",
+          "the first RTL8156 is named");
+    check(text({"busy"}) == "PS5Upload is using the adapter. Downloads use the PS5's own network.", "PS5Upload has it");
+    check(text({"no_link", "", "RTL8157", "0bda:8157"}) ==
+              "Adapter found, but no cable is connected. Downloads use the PS5's own network.",
+          "no cable");
+    check(text({"no_address", "", "RTL8157", "0bda:8157", 5000}) ==
+              "Waiting for an address from your router. Downloads use the PS5's own network.",
+          "no address yet");
+    check(text({"ready", "", "RTL8157", "0bda:8157", 5000, "192.168.1.40"}) == "In use: RTL8157, 5 Gb, 192.168.1.40",
+          "in use, with the chip, the link speed and the address");
+    check(text({"ready", "", "RTL8156B", "0bda:8156", 2500, "10.0.0.7"}) == "In use: RTL8156B, 2.5 Gb, 10.0.0.7",
+          "2.5 Gb");
+    check(text({"ready", "", "RTL8156B", "0bda:8156", 100, "10.0.0.7"}) == "In use: RTL8156B, 100 Mb, 10.0.0.7",
+          "a slow link says so");
+    check(text({"ready", "", "RTL8157", "0bda:8157", 5000, "192.168.1.40", true}) ==
+              "The adapter's network has no internet. Downloads use the PS5's own network.",
+          "a network without internet");
+    check(text({"failed", "Unplug it and plug it back in."}) ==
+              "The adapter failed. Unplug it and plug it back in. Downloads use the PS5's own network.",
+          "a failure with its reason");
+    activate(model, "settings-usb-ethernet");
+    check(!find_row(model, "settings-usb-ethernet")->selected && !model.ExportPreferences().usb_ethernet, "and off again");
+    // The row is the section's last, after the slow-network toggle.
+    std::vector<std::string> downloads;
+    for (const auto& row : model.view().rows) if (row.section == "Downloads") downloads.push_back(row.key);
+    check(downloads.size() >= 2 && downloads.back() == "settings-usb-ethernet" &&
+              downloads[downloads.size() - 2] == "settings-downloads-slow",
+          "the adapter row closes Downloads");
+}
+
 void live_storage_section_and_installed_games() {
     using playden::homebrew::InstallRequestKind;
     using playden::homebrew::JobState;
@@ -6467,6 +6529,7 @@ int main() {
     live_settings_focus_stays_near_a_removed_row();
     live_sign_in_on_full_storage_offers_uninstall();
     live_storage_section_and_installed_games();
+    usb_ethernet_setting();
     preparation_steps_read_as_player_words();
     live_install_requests_and_projection();
     live_install_volumes();

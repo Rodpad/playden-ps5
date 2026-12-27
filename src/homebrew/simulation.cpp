@@ -284,6 +284,40 @@ std::string format_bytes(std::uint64_t bytes) {
     return text;
 }
 
+// "5 Gb" for a link speed in Mb/s.
+std::string link_speed_text(unsigned mbps) {
+    if (mbps == 0) return {};
+    if (mbps < 1000) return std::to_string(mbps) + " Mb";
+    char text[24];
+    std::snprintf(text, sizeof(text), mbps % 1000 ? "%.1f Gb" : "%.0f Gb", mbps / 1000.0);
+    return text;
+}
+
+// Settings › Downloads › USB ethernet adapter: what the adapter is doing, under its switch.
+std::string usb_ethernet_text(bool on, const LiveUsbEthernet& usb) {
+    const std::string own = " Downloads use the PS5's own network.";
+    if (!on) return "Downloads games through a 2.5, 5 or 10 Gb USB adapter. Experimental.";
+    const auto& state = usb.state;
+    if (state == "none") return "No supported adapter found. It needs a Realtek RTL8156B, RTL8157 or RTL8159 chip.";
+    if (state == "unsupported")
+        return "This adapter" + (usb.usb_id.empty() ? std::string() : " (" + usb.usb_id + ")") +
+               " isn't supported. " + (usb.detail.empty() ? std::string() : usb.detail + " ") +
+               "It needs a Realtek RTL8156B, RTL8157 or RTL8159 chip.";
+    if (state == "busy") return "PS5Upload is using the adapter." + own;
+    if (state == "no_link") return "Adapter found, but no cable is connected." + own;
+    if (state == "no_address") return "Waiting for an address from your router." + own;
+    if (state == "failed") return "The adapter failed." + (usb.detail.empty() ? std::string() : " " + usb.detail) + own;
+    if (state == "ready") {
+        if (usb.resting) return "The adapter's network has no internet." + own;
+        std::string text = "In use";
+        std::string parts;
+        for (const auto& part : {usb.chip, link_speed_text(usb.link_mbps), usb.ip})
+            if (!part.empty()) parts += (parts.empty() ? "" : ", ") + part;
+        return parts.empty() ? text + "." : text + ": " + parts;
+    }
+    return "Starting the adapter." + own;  // off (not picked up yet), launching, starting, stopping
+}
+
 std::string job_state_name(JobState state) {
     switch (state) {
     case JobState::Queued: return "queued";
@@ -5989,6 +6023,12 @@ void Simulation::ApplyLiveWebAccess(const LiveWebAccess& snapshot) {
     rebuild_view();
 }
 
+void Simulation::ApplyLiveUsbEthernet(const LiveUsbEthernet& snapshot) {
+    if (usb_ethernet_ == snapshot) return;
+    usb_ethernet_ = snapshot;
+    rebuild_view();
+}
+
 void Simulation::ApplyLiveDownloadServers(const LiveDownloadServers& snapshot) {
     const bool finished = (download_servers_.phase == "testing" || download_server_test_requested_) && snapshot.phase == "tested" &&
                           !download_server_cancel_pending_;
@@ -6018,7 +6058,7 @@ playden::Preferences Simulation::ExportPreferences() const {
             state_.web_access, state_.content_language, state_.hide_run_once_help, state_.hide_launcher_help,
             state_.runtime_prompt_kit, state_.recipe_votes, state_.sharing_explained, state_.share_name,
             state_.reports_explained, state_.share_as, state_.ask_after_games, state_.steam_invisible,
-            state_.steam_online_notice, state_.nightly_updates};
+            state_.steam_online_notice, state_.nightly_updates, state_.usb_ethernet};
 }
 
 void Simulation::apply_organization_snapshot(const playden::OrganizationSnapshot& snapshot) {
@@ -6361,6 +6401,7 @@ bool Simulation::ApplyPreferences(PersistenceLoadToken token,
         state_.beta_updates = loaded.preferences.beta_updates;
         state_.nightly_updates = loaded.preferences.nightly_updates;
         state_.downloads_slow_network = loaded.preferences.downloads_slow_network;
+        state_.usb_ethernet = loaded.preferences.usb_ethernet;
         state_.download_server = loaded.preferences.download_server;
         state_.web_access = loaded.preferences.web_access;
         state_.stay_signed_in = loaded.preferences.steam_stay_signed_in;
@@ -6761,6 +6802,7 @@ bool Simulation::record_live_persistence() {
                                       after_preferences.cloud_saves_auto != captured_preferences_.cloud_saves_auto ||
                                       after_preferences.steam_sign_in_password != captured_preferences_.steam_sign_in_password ||
                                       after_preferences.downloads_slow_network != captured_preferences_.downloads_slow_network ||
+                                      after_preferences.usb_ethernet != captured_preferences_.usb_ethernet ||
                                       after_preferences.download_server != captured_preferences_.download_server ||
                                       after_preferences.web_access != captured_preferences_.web_access ||
                                       after_preferences.beta_updates != captured_preferences_.beta_updates ||
@@ -6802,6 +6844,7 @@ bool Simulation::record_live_persistence() {
                 state_.beta_updates = captured_preferences_.beta_updates;
                 state_.nightly_updates = captured_preferences_.nightly_updates;
                 state_.downloads_slow_network = captured_preferences_.downloads_slow_network;
+                state_.usb_ethernet = captured_preferences_.usb_ethernet;
                 state_.download_server = captured_preferences_.download_server;
                 state_.web_access = captured_preferences_.web_access;
                 state_.stay_signed_in = captured_preferences_.steam_stay_signed_in;
@@ -12206,6 +12249,11 @@ void Simulation::rebuild_view() {
                 ? "8 pieces at a time. Turn it off if downloads got slower."
                 : "Off: 4 pieces at a time. Turn it on if downloads stay near 1 MB/s.";
         }
+        if (usb_ethernet_) {
+            auto& usb = add("settings-usb-ethernet", RowKind::Toggle, "USB ethernet adapter", "toggle-usb-ethernet");
+            usb.selected = state_.usb_ethernet;
+            usb.subtitle = usb_ethernet_text(state_.usb_ethernet, *usb_ethernet_);
+        }
         begin_section("Web access");
         {
             auto& toggle = add("settings-web-access", RowKind::Toggle, "Web access", "toggle-web-access");
@@ -15948,6 +15996,7 @@ void Simulation::activate() {
         state_.steam_online_notice = !state_.steam_online_notice;
         save_profile();
     }
+    else if (action_name == "toggle-usb-ethernet" && usb_ethernet_) { state_.usb_ethernet = !state_.usb_ethernet; save_profile(); }
     else if (action_name == "toggle-web-access") { state_.web_access = !state_.web_access; save_profile(); }
     else if (action_name == "toggle-recipe-votes") {
         state_.recipe_votes = state_.recipe_votes == playden::RecipeVotesPreference::kOn ? playden::RecipeVotesPreference::kOff

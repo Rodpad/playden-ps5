@@ -402,8 +402,9 @@ target_include_directories(playden_publication_transaction PUBLIC "${CMAKE_SOURC
 target_compile_features(playden_publication_transaction PUBLIC cxx_std_17)
 add_library(playden_native_coordinator STATIC "${CMAKE_SOURCE_DIR}/src/platform/ps5/native_coordinator.cpp"
     "${CMAKE_SOURCE_DIR}/src/platform/ps5/title_registry.cpp" "${CMAKE_SOURCE_DIR}/src/platform/ps5/title_remover.cpp"
-    "${CMAKE_SOURCE_DIR}/src/platform/ps5/title_allow_list.cpp")
-target_include_directories(playden_native_coordinator PUBLIC "${CMAKE_SOURCE_DIR}/src")
+    "${CMAKE_SOURCE_DIR}/src/platform/ps5/title_allow_list.cpp" "${CMAKE_SOURCE_DIR}/src/platform/ps5/usb_ethernet.cpp")
+# tools: usb_ethernet.cpp shares the daemon's protocol.h (tools/usb-ethernet).
+target_include_directories(playden_native_coordinator PUBLIC "${CMAKE_SOURCE_DIR}/src" PRIVATE "${CMAKE_SOURCE_DIR}/tools")
 target_compile_features(playden_native_coordinator PUBLIC cxx_std_17)
 target_link_libraries(playden_native_coordinator PUBLIC playden_runtime_install_service playden_title_database
     playden_title_activity playden_managed_directory playden_steam_protocol playden_publication_transaction)
@@ -414,6 +415,9 @@ if(BUILD_TESTING AND NOT PLAYDEN_PLATFORM_PS5)
     add_executable(title_remover_test "${CMAKE_SOURCE_DIR}/tests/title_remover_test.cpp")
     target_link_libraries(title_remover_test PRIVATE playden_native_coordinator)
     add_test(NAME title_remover COMMAND title_remover_test)
+    add_executable(usb_ethernet_test "${CMAKE_SOURCE_DIR}/tests/usb_ethernet_test.cpp")
+    target_link_libraries(usb_ethernet_test PRIVATE playden_native_coordinator)
+    add_test(NAME usb_ethernet COMMAND usb_ethernet_test)
     add_executable(private_storage_uid_test "${CMAKE_SOURCE_DIR}/tests/private_storage_uid_test.cpp")
     target_link_libraries(private_storage_uid_test PRIVATE playden_native_coordinator playden_storage Threads::Threads)
     add_test(NAME private_storage_uid COMMAND private_storage_uid_test)

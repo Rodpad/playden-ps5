@@ -24,6 +24,12 @@
     "payload_sdk": "ps5_payload_sdk",
     "source": "tools/title-remover/main.c; build with scripts/build-title-remover.sh (reproducible; sent by Playden to the payload loader on 127.0.0.1:9021)"
   },
+  "usb_ethernet": {
+    "sha256": "89806e94972a8997ab419f6af992cb3f3d9ca17a1e093d21773595ca323d0bca",
+    "payload_sdk": "ps5_payload_sdk",
+    "lwip_revision": "77dcd25a72509eb83f72b033d219b1d40cd8eb95",
+    "source": "tools/usb-ethernet with the third_party/lwip submodule (https://github.com/lwip-tcpip/lwip.git at lwip_revision); build with scripts/build-usb-ethernet.sh (reproducible; sent by Playden to the payload loader on 127.0.0.1:9021 while Settings > Downloads > USB ethernet adapter is on)"
+  },
   "miniz": {
     "version": "3.0.2",
     "source": "https://github.com/richgel999/miniz/releases/download/3.0.2/miniz-3.0.2.zip (amalgamated miniz.c/miniz.h)",

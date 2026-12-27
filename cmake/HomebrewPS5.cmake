@@ -267,6 +267,22 @@ function(playden_add_homebrew_ps5_title)
 		list(APPEND native_helper_package_commands
 			COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${PLAYDEN_RELAUNCH_ELF}" "${app}/self-update-relaunch.elf")
 	endif()
+	# The USB Ethernet daemon (tools/usb-ethernet), pinned the same way.
+	set(PLAYDEN_USB_ETHERNET_ELF "" CACHE FILEPATH "USB Ethernet daemon built by scripts/build-usb-ethernet.sh")
+	if(PLAYDEN_NATIVE_RUNTIME_ACCESS)
+		if(NOT PLAYDEN_USB_ETHERNET_ELF OR NOT EXISTS "${PLAYDEN_USB_ETHERNET_ELF}" OR IS_SYMLINK "${PLAYDEN_USB_ETHERNET_ELF}")
+			message(FATAL_ERROR "Native runtime packaging requires the USB Ethernet daemon: run scripts/build-usb-ethernet.sh")
+		endif()
+		string(JSON expected_usb_ethernet_sha GET "${dependency_lock}" usb_ethernet sha256)
+		file(SHA256 "${PLAYDEN_USB_ETHERNET_ELF}" actual_usb_ethernet_sha)
+		if(NOT actual_usb_ethernet_sha STREQUAL expected_usb_ethernet_sha)
+			message(FATAL_ERROR "USB Ethernet daemon pin mismatch: ${actual_usb_ethernet_sha}")
+		endif()
+		set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PLAYDEN_USB_ETHERNET_ELF}")
+		list(APPEND package_inputs "${PLAYDEN_USB_ETHERNET_ELF}")
+		list(APPEND native_helper_package_commands
+			COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${PLAYDEN_USB_ETHERNET_ELF}" "${app}/usb-ethernet.elf")
+	endif()
 	set(playden_title_name "Playden")
 	# A dev-endpoints build says so: in its name on the console, and with a marker file that
 	# tools/write_update_manifest.py refuses, so it can't become a release.

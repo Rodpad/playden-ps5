@@ -594,6 +594,7 @@ steam::HttpRequest RangeRequest(std::string url, std::uint64_t offset, std::uint
   request.stall_timeout_ms = kStallTimeoutMs;
   request.max_response_bytes = static_cast<std::size_t>(size);
   request.sink_status = 206;
+  request.download = true;
   return request;
 }
 

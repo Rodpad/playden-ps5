@@ -36,6 +36,9 @@ private Windows environment and its own tile on the PS5 Home screen.
   subscriptions for it.
 - **Steam family sharing.** Games a Steam family member shares with you show in the Library and can be installed.
 - **Friends.** The Friends tab lists your Steam friends and who is online.
+- **Faster downloads with a USB ethernet adapter (experimental).** With a 2.5, 5 or 10 Gb Realtek adapter, Settings ›
+  Downloads › **USB ethernet adapter** sends game downloads through it instead of the PS5's 1 Gb port. See
+  [USB ethernet adapter](docs/usb-ethernet.md).
 - **Storage at a glance.** Settings › Downloads shows how much space is used, and Settings › Games › Manage installed
   games lists installed games by size or last played. Select several games and uninstall them together; saves are kept unless you choose otherwise.
 - **Each game is its own PS5 app.** It gets a tile on the Home screen, so you can start it without Playden.

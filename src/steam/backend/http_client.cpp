@@ -2,6 +2,7 @@
 
 #include <strings.h>
 
+#include "steam/backend/download_route.h"
 #include "steam/backend/native_network.h"
 #include "steam/backend/native_resolution_cache.h"
 
@@ -340,6 +341,19 @@ HttpError MapError(CURLcode code, const TransferBuffer& transfer, bool canceled)
   }
 }
 
+// Whether another network could give another answer: not a refusal of the request, the response or the caller.
+bool NetworkFailed(const HttpResponse& response) {
+  switch (response.error) {
+    case HttpError::kConnectionFailed:
+    case HttpError::kTlsVerificationFailed:
+    case HttpError::kTimeout:
+    case HttpError::kProtocolError:
+      return true;
+    default:
+      return false;
+  }
+}
+
 }  // namespace
 
 const char* HttpErrorName(HttpError error) {
@@ -377,7 +391,8 @@ class HttpClient::Impl {
     curl_slist_free_all(resolve_entries_);
   }
 
-  HttpResponse Perform(const HttpRequest& request, const std::atomic<bool>& cancel) {
+  // proxy_port: the adapter's SOCKS5 proxy on 127.0.0.1, or 0 for the console's own network.
+  HttpResponse Perform(const HttpRequest& request, const std::atomic<bool>& cancel, std::uint16_t proxy_port) {
     // A canceled request doesn't wait for a network check on a client that isn't ready.
     if (cancel.load(std::memory_order_acquire)) return {HttpError::kCanceled, 0, {}, {}};
     if (!Ready() || ca_bundle_.empty()) return {HttpError::kInitializationFailed, 0, {}, {}};
@@ -444,14 +459,18 @@ class HttpClient::Impl {
     PLAYDEN_SETOPT(CURLOPT_SSL_VERIFYPEER, 1L);
     PLAYDEN_SETOPT(CURLOPT_SSL_VERIFYHOST, 2L);
     PLAYDEN_SETOPT(CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
-    PLAYDEN_SETOPT(CURLOPT_PROXY, "");
+    // Names are still resolved here (socks5, not socks5h): the proxy takes addresses only.
+    PLAYDEN_SETOPT(CURLOPT_PROXY,
+                   proxy_port == 0 ? "" : ("socks5://127.0.0.1:" + std::to_string(proxy_port)).c_str());
+    PLAYDEN_SETOPT(CURLOPT_NOPROXY, "");  // no host is kept from the adapter by a no_proxy in the environment
+    if (proxy_port != 0) PLAYDEN_SETOPT(CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
     PLAYDEN_SETOPT(CURLOPT_FOLLOWLOCATION, 0L);
     PLAYDEN_SETOPT(CURLOPT_MAXREDIRS, 0L);
     PLAYDEN_SETOPT(CURLOPT_PROTOCOLS_STR, request.allow_plain_http ? "http,https" : "https");
     PLAYDEN_SETOPT(CURLOPT_REDIR_PROTOCOLS_STR, "https");
     PLAYDEN_SETOPT(CURLOPT_NOSIGNAL, 1L);
     PLAYDEN_SETOPT(CURLOPT_TCP_KEEPALIVE, 1L);
-    if (request.cloud_save || request.body_source) PLAYDEN_SETOPT(CURLOPT_SOCKOPTFUNCTION, EnlargeSocketBuffers);
+    if (request.cloud_save || request.body_source || proxy_port != 0) PLAYDEN_SETOPT(CURLOPT_SOCKOPTFUNCTION, EnlargeSocketBuffers);
     if (request.method != HttpMethod::kGet) {
       PLAYDEN_SETOPT(CURLOPT_FRESH_CONNECT, 1L);
       PLAYDEN_SETOPT(CURLOPT_FORBID_REUSE, 1L);
@@ -630,8 +649,16 @@ HttpClient& HttpClient::operator=(HttpClient&&) noexcept = default;
 
 HttpResponse HttpClient::Perform(const HttpRequest& request, const std::atomic<bool>& cancel) {
   const auto start = std::chrono::steady_clock::now();
-  auto response = impl_ ? impl_->Perform(request, cancel)
-                        : HttpResponse{HttpError::kInitializationFailed, 0, {}, {}};
+  HttpResponse response{HttpError::kInitializationFailed, 0, {}, {}};
+  auto& route = SharedDownloadRoute();
+  const std::uint16_t proxy = request.download && impl_ ? route.Port() : 0;
+  if (proxy != 0) response = impl_->Perform(request, cancel, proxy);
+  if (proxy != 0 && response.ok()) {
+    route.Worked();
+  } else if (impl_ && (proxy == 0 || (NetworkFailed(response) && (!request.body_sink || response.timing.body_bytes == 0)))) {
+    response = impl_->Perform(request, cancel, 0);
+    if (proxy != 0 && response.ok()) route.FellBack();
+  }
   response.timing.total_ms = static_cast<std::uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::steady_clock::now() - start).count());
   return response;

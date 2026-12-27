@@ -214,6 +214,7 @@ WorkshopDownloadResult FetchVerified(const LegacyWorkshopPerform& perform, const
       request.max_response_bytes = static_cast<std::size_t>(length);
       request.stall_timeout_ms = kStallMs;
       request.timeout_ms = kPieceTimeoutMs;
+      request.download = true;
       request.body_sink = [&](const std::uint8_t* data, std::size_t size) {
         if (received + size > length) return false;
         std::size_t put = 0;

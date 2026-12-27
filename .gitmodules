@@ -21,3 +21,6 @@
 	path = third_party/PS5-Lapy-JB-Daemon
 	url = https://github.com/leolobato/PS5-Lapy-JB-Daemon.git
 	branch = main
+[submodule "third_party/lwip"]
+	path = third_party/lwip
+	url = https://github.com/lwip-tcpip/lwip.git

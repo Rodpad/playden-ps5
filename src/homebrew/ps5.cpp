@@ -16,6 +16,8 @@
 #include "app/diagnostic_log.h"
 #include "platform/ps5/title_registry.h"
 #include "platform/ps5/title_remover.h"
+#include "platform/ps5/usb_ethernet.h"
+#include "steam/backend/download_route.h"
 #include "platform/ps5/title_runtime.h"
 #include "platform/ps5/native_startup.h"
 #include "runtime/game_probe.h"
@@ -1496,6 +1498,27 @@ int main() {
         gog_installs = &installs;
         installs.SetMoveRunner(&game_mover);
         installs.SetLog([](const std::string& line) { playden::app::AppendLogLine(log_root, "install.log", line); });
+        // Downloads through a USB Ethernet adapter (Settings › Downloads): a daemon outside this title drives it.
+        playden::ps5::UsbEthernetConfig usb_ethernet_config;
+        usb_ethernet_config.ask = playden::ps5::AskUsbEthernetDaemon;
+        usb_ethernet_config.launch = [payload = paths.title_root + "/usb-ethernet.elf"](std::string* error) {
+            std::string elf;
+            if (FILE* file = std::fopen(payload.c_str(), "rb")) {
+                char buffer[4096];
+                std::size_t n;
+                while ((n = std::fread(buffer, 1, sizeof buffer, file)) > 0) elf.append(buffer, n);
+                std::fclose(file);
+            }
+            if (elf.empty()) {
+                *error = "usb-ethernet.elf is missing";
+                return false;
+            }
+            return playden::ps5::SendToPayloadLoader(elf, error);
+        };
+        usb_ethernet_config.set_route = [](std::uint16_t port) { playden::steam::SharedDownloadRoute().SetProxyPort(port); };
+        usb_ethernet_config.log = [](const std::string& line) { playden::app::AppendLogLine(log_root, "install.log", line); };
+        playden::ps5::UsbEthernet usb_ethernet(std::move(usb_ethernet_config));
+        usb_ethernet.Start();
         // Installed games' records, for their updates. Set before the controller asks for details; its
         // Shutdown joins the details worker before the install service stops.
         details_source.SetInstalled([&installs](std::uint32_t app) -> std::optional<playden::installs::InstalledRecord> {
@@ -1836,6 +1859,10 @@ int main() {
             // Until the UI has the saved settings, its defaults would replace them.
             if (simulation.PreferencesLoaded()) {
                 downloads_slow_network.store(simulation.state().downloads_slow_network);
+                usb_ethernet.SetEnabled(simulation.state().usb_ethernet);
+                const auto usb = usb_ethernet.Snapshot();
+                simulation.ApplyLiveUsbEthernet({usb.state, usb.detail, usb.chip, usb.usb_id, usb.link_mbps, usb.ip,
+                                                 playden::steam::SharedDownloadRoute().Resting()});
                 {
                     std::lock_guard lock(download_server_mutex);
                     download_server = simulation.state().download_server;
@@ -1952,6 +1979,7 @@ int main() {
         servers.Shutdown();
         workshop_listing.Shutdown();
         installs.Shutdown();
+        usb_ethernet.Shutdown();
         if (copy_runner) copy_runner->SetChanged({});
         playden::app::AppendLogLine(log_root, "launch.log", "shutdown artwork start");
         artwork.Shutdown();

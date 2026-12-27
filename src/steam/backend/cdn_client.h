@@ -63,7 +63,7 @@ class CdnClient {
  private:
   CdnError Get(const std::string& url, std::size_t max_bytes, std::uint32_t timeout_ms,
                const std::atomic<bool>& cancel, std::vector<std::uint8_t>* out, bool plain_http = false,
-               bool depot_manifest = false);
+               bool depot_manifest = false, bool download = false);
   std::string ca_bundle_;
   Perform perform_;
   std::unique_ptr<HttpClient> http_;
