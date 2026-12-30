@@ -33,6 +33,10 @@ enum radv_ps5_pssr_op {
    RADV_PS5_PSSR_OP_DESTROY = 2,
    /* Records the upscale. */
    RADV_PS5_PSSR_OP_DISPATCH = 3,
+   /* After a call that came back NOT_HANDLED, on the same thread: Wine ends a
+    * driver call that crashes without a result. PSSR stays off from here on,
+    * and the calls of other threads and later ones are refused, not stuck. */
+   RADV_PS5_PSSR_OP_GIVE_UP = 4,
 };
 
 enum radv_ps5_pssr_result {
@@ -47,6 +51,8 @@ enum radv_ps5_pssr_result {
     * pass, or a query or conditional rendering is open. */
    RADV_PS5_PSSR_CANNOT_RECORD = -5,
    RADV_PS5_PSSR_BAD_IMAGE = -6,
+   /* An earlier call crashed (GIVE_UP). */
+   RADV_PS5_PSSR_CRASHED = -7,
 };
 
 enum radv_ps5_pssr_flags {

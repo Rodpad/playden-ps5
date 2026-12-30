@@ -1,7 +1,7 @@
 From fb0bf5c65098059a0e7cc9bd75d8b83973239a7d Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 12:29:00 +0000
-Subject: [PATCH 1/3] Load PSSR's library for a title in PS5 Pro mode, and hand
+Subject: [PATCH 1/4] Load PSSR's library for a title in PS5 Pro mode, and hand
  games its call
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
@@ -256,7 +256,7 @@ index f803e13..b5fc822 100644
 From 4cbfa488e6cdbac2ef766b7e42f1f7f6c7565597 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 13:31:40 +0000
-Subject: [PATCH 2/3] Import PSSR's functions for the graphics driver
+Subject: [PATCH 2/4] Import PSSR's functions for the graphics driver
 
 sceKernelDlsym finds only what a module exports from the library named like it
 (0x80020003 for scePsmlMfsr2Init on 14.23); these are in libScePsml_mfsr2.
@@ -555,7 +555,7 @@ index 0000000..00cbafa
 From 349e778f8002e379dda5f8cfd2ff04a7dfca4661 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 14:50:23 +0000
-Subject: [PATCH 3/3] Start AGC with the Vulkan driver's version
+Subject: [PATCH 3/4] Start AGC with the Vulkan driver's version
 
 The library keeps two versions a process: with the title's own there was no room
 for PSSR's (0x8a6c0004).
@@ -592,6 +592,189 @@ index 574a43a..b2171cf 100644
      if(sceKernelReserveVirtualRange(&agc->command,COMMAND_BYTES,0,COMMAND_ALIGNMENT) ||
         !agc->command)goto vm_failed;
      agc->reserved=1;
+-- 
+2.43.0
+
+
+From 0a8a57187240ee5410864b6a20a3d6bbaaf0bd07 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 15:19:56 +0000
+Subject: [PATCH 4/4] Start PSSR before the /data grant
+
+libScePsml reads its network by a path of the title's sandbox, which the
+grant takes away. Started after it, it reported no error and crashed on the
+first upscale of Clair Obscur. The title now starts the library and makes its
+shared resources first, from its own pw_psml.prx.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_013tqVSKvhR9YZQRiWEypk9K
+---
+ native/pw_psml_ps5.c | 62 +++++++++++++++++++++++++++++++++++++++++---
+ native/pw_psml_ps5.h | 18 +++++++++----
+ native/wine64_main.c |  2 +-
+ 3 files changed, 73 insertions(+), 9 deletions(-)
+
+diff --git a/native/pw_psml_ps5.c b/native/pw_psml_ps5.c
+index 09fed69..cdf8155 100644
+--- a/native/pw_psml_ps5.c
++++ b/native/pw_psml_ps5.c
+@@ -38,6 +38,7 @@ int pw_psml_functions_valid(const void *const functions[PW_PSML_FUNCTION_COUNT],
+ #include <unistd.h>
+ 
+ #define PW_PSML_MODULE 0x0137u
++#define PW_PSML_MEMORY_TYPE 12   /* as the driver takes all of its own */
+ 
+ int sceSysmoduleLoadModule(uint16_t id);
+ int sceSysmoduleGetModuleHandleInternal(uint32_t id, int32_t *handle);
+@@ -45,9 +46,58 @@ int sceKernelDlsym(int32_t handle, const char *symbol, void **address);
+ int32_t sceKernelLoadStartModule(const char *path, size_t argc, const void *argv, uint32_t flags,
+                                  const void *option, int *result);
+ int sceKernelGetModuleInfo(int32_t handle, void *info);
++size_t sceKernelGetDirectMemorySize(void);
++int sceKernelAllocateDirectMemory(int64_t start, int64_t end, size_t bytes, size_t alignment, int type,
++                                  int64_t *offset);
++int sceKernelReleaseDirectMemory(int64_t offset, size_t bytes);
+ 
+ static int32_t library = -1;   /* libScePsml, once the preload has it */
+ 
++/* The library's records (PS5_Mesa's radv_ps5_psml.c has the others). */
++struct requirement { uint64_t bytes, alignment, count; };
++struct block { uint64_t offset, bytes; };
++struct shared_param {
++    uint32_t profile, flags;
++    const struct block *blocks;
++    uint64_t count;
++    uint16_t width, height;
++    uint32_t unknown[9];
++};
++
++/* What every upscale shares, for outputs up to 4K: the network among it. */
++static void *share(const void *const functions[PW_PSML_FUNCTION_COUNT], void (*log)(const char *line))
++{
++    static struct block blocks[256];
++    struct shared_param param = { .width = 3840, .height = 2160 };
++    struct requirement need = {0};
++    int64_t offset = -1;
++    uint64_t bytes = 0;
++    void *shared = NULL;
++    char line[160];
++    int status = ((int (*)(struct requirement *, const struct shared_param *))(uintptr_t)functions[1])(&need, &param);
++
++    if (status == 0 && need.bytes && need.count && need.count <= sizeof(blocks) / sizeof(blocks[0])) {
++        bytes = need.bytes * need.count;
++        status = sceKernelAllocateDirectMemory(0, (int64_t)sceKernelGetDirectMemorySize(), bytes, need.alignment,
++                                               PW_PSML_MEMORY_TYPE, &offset);
++        if (status == 0) {
++            for (uint64_t i = 0; i < need.count; i++)
++                blocks[i] = (struct block){ (uint64_t)offset + i * need.bytes, need.bytes };
++            param.blocks = blocks;
++            param.count = need.count;
++            status = ((int (*)(void **, const struct shared_param *))(uintptr_t)functions[2])(&shared, &param);
++            if (status != 0) {
++                shared = NULL;
++                sceKernelReleaseDirectMemory(offset, bytes);
++            }
++        }
++    }
++    snprintf(line, sizeof(line), "shared resources: %#x, %llu blocks of %llu bytes at %p", (unsigned)status,
++             (unsigned long long)need.count, (unsigned long long)need.bytes, shared);
++    if (log) log(line);
++    return shared;
++}
++
+ void pw_psml_ps5_preload(const char *param_path, void (*log)(const char *line))
+ {
+     static char text[64 * 1024];
+@@ -82,7 +132,7 @@ void pw_psml_ps5_preload(const char *param_path, void (*log)(const char *line))
+ 
+ void pw_psml_ps5_bind(const char *directory, void (*log)(const char *line))
+ {
+-    static const void *functions[PW_PSML_FUNCTION_COUNT];
++    static const void *functions[PW_PSML_FUNCTION_COUNT + 1];   /* and the shared resources */
+     uint8_t info[PW_PRX_MODULE_INFO_BYTES] = {0};
+     const uint64_t size = sizeof(info);
+     PwPrxSegment segments[PW_PRX_MAX_SEGMENTS];
+@@ -92,7 +142,7 @@ void pw_psml_ps5_bind(const char *directory, void (*log)(const char *line))
+     char path[320], line[192], value[24];
+     uint32_t count = 0;
+     int32_t module;
+-    int found, result = 0, valid;
++    int found, result = 0, status, valid;
+ 
+     if (library < 0) return;
+     found = sceKernelDlsym(library, "scePsmlMfsrInit", &reference);
+@@ -117,7 +167,13 @@ void pw_psml_ps5_bind(const char *directory, void (*log)(const char *line))
+              functions[3], functions[4], functions[5], functions[6], functions[7], valid);
+     if (log) log(line);
+     if (!valid) return;
++    status = ((int (*)(void))(uintptr_t)functions[0])();
++    snprintf(line, sizeof(line), "scePsmlMfsr2Init: %#x", (unsigned)status);
++    if (log) log(line);
++    if (status != 0) return;
++    functions[PW_PSML_FUNCTION_COUNT] = share(functions, log);
++    if (!functions[PW_PSML_FUNCTION_COUNT]) return;
+     snprintf(value, sizeof(value), "%llx", (unsigned long long)(uintptr_t)functions);
+-    setenv("PW_PSML_FUNCTIONS", value, 1);
++    setenv("PW_PSML_LIBRARY", value, 1);
+ }
+ #endif
+diff --git a/native/pw_psml_ps5.h b/native/pw_psml_ps5.h
+index a1cd87a..2ad13f8 100644
+--- a/native/pw_psml_ps5.h
++++ b/native/pw_psml_ps5.h
+@@ -14,11 +14,12 @@
+  *
+  * Its functions are in a second library of the module, where sceKernelDlsym
+  * does not look, so a module that imports them (pw_psml.prx) says where they
+- * are, and the driver gets them in PW_PSML_FUNCTIONS: the address of a table
+- * of PW_PSML_FUNCTION_COUNT pointers, in hexadecimal, in the order Init,
++ * are. The driver gets them in PW_PSML_LIBRARY: the address of a table, in
++ * hexadecimal, of PW_PSML_FUNCTION_COUNT pointers in the order Init,
+  * GetSharedResourcesInitRequirement, CreateSharedResources,
+  * GetContextInitRequirement, CreateContext, ReleaseContext,
+- * GetDispatchPacketsSizeInDwords, GetDispatchPackets. */
++ * GetDispatchPacketsSizeInDwords, GetDispatchPackets, and then the shared
++ * resources, made for outputs up to 3840x2160. */
+ #ifndef PW_PSML_PS5_H
+ #define PW_PSML_PS5_H
+ #include <stddef.h>
+@@ -38,7 +39,14 @@ void pw_psml_ps5_preload(const char *param_path, void (*log)(const char *line));
+  * import the system left unbound is not. */
+ int pw_psml_functions_valid(const void *const functions[PW_PSML_FUNCTION_COUNT], uintptr_t reference);
+ 
+-/* Once the runtime's folder is known: loads pw_psml.prx from it and sets
+- * PW_PSML_FUNCTIONS. Does nothing when the preload found no library. */
++/* Loads pw_psml.prx from directory, starts the library, makes its shared
++ * resources and sets PW_PSML_LIBRARY if all of it worked. Does nothing when
++ * the preload found no library.
++ *
++ * Before the /data grant too, so the title carries pw_psml.prx: the library
++ * reads its network from /<sandbox word>/common/psml_package, which is not
++ * there once the grant has made the console's own root the title's. Started
++ * after it, the library reported no error, asked for two blocks less, and
++ * crashed on the first upscale (Clair Obscur, 2026-12-30). */
+ void pw_psml_ps5_bind(const char *directory, void (*log)(const char *line));
+ #endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 6fd4aef..371c31c 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -2291,6 +2291,7 @@ int main(int argc, char **argv)
+     }
+     pw_hid_ps5_preload(hid_log);   /* before the /data grant changes the title's credentials */
+     pw_psml_ps5_preload("/app0/sce_sys/param.json", psml_log);   /* PSSR, for a title in PS5 Pro mode */
++    pw_psml_ps5_bind("/app0/sce_module", psml_log);   /* starts it while it still finds its network */
+     pw_osk_ps5_preload(osk_log);   /* the dialog's module is a system module too */
+     {
+         /* The grant shows the sandboxes and hides /app0: see pw_title_sandbox.h. */
+@@ -2742,7 +2743,6 @@ int main(int argc, char **argv)
+         if (stat(ntdll_path, &st) == 0) break;
+         PS5LOG_LOG("PW_WINE64 runtime not at %s", ntdll_dir);
+     }
+-    pw_psml_ps5_bind(ntdll_dir, psml_log);
+     PS5LOG_LOG("PW_WINE64 ntdll=%s prefix=%s exe=%s", config.ntdll_path, config.prefix,
+                launch.executable);
+     {
 -- 
 2.43.0
 

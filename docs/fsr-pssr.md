@@ -29,11 +29,18 @@ The runtime kit (capability `fsr-pssr`) has three parts of it, all in `tools/kit
 - `ps5-mesa.patch`: the Vulkan driver replaces that marker with the commands Sony's `libScePsml` writes for PSSR.
 - `prospero-win.patch`: the title loads `libScePsml` at its start when its `param.json` puts it in PS5 Pro mode
   (`src/runtime/title_parameters.h`). Its functions are in a second library of that module, `libScePsml_mfsr2`, where
-  `sceKernelDlsym` doesn't look, so `pw_psml.prx` in the runtime imports them and the title tells the driver where they
+  `sceKernelDlsym` doesn't look, so `pw_psml.prx` in the title imports them and the title tells the driver where they
   are. `native-tool.patch` lets the module builder (ps5-native-app-boilerplate) name that library.
 
 PSSR needs one of the two versions that the graphics library (`sceAgcInit`) keeps for a process, so the title and the
 driver both ask for version 8: with a third version PSSR's start fails with `0x8a6c0004`. It also refuses a frame unless
 the camera's near and far distances are above 0 and far is the larger (`0x8a81000d`); `pssr_map.c` puts FSR's in order.
+
+The library reads its network from `/<random word>/common/psml_package`, a folder of the title's sandbox. The wider file
+access that Playden's titles get at their start replaces that view, and PSSR started after it reports no error but crashes
+on its first frame. So the title starts the library and makes its shared resources before it asks for that access.
+
+A crash inside PSSR doesn't take the game down: Wine ends the call, the library tells the driver to give PSSR up for the
+rest of the run, and the frame goes to the game's own FSR.
 
 `make_kit.py` puts them into a released kit. The kit it makes from 0.52 is the one `dependencies.lock.json` names.

@@ -65,6 +65,16 @@ static struct radv_ps5_pssr_call new_call(uint32_t op) {
   return call;
 }
 
+/* Every call to the driver. One that crashed inside it (Wine then ends it without a result) leaves PSSR's lock held,
+ * and the next call, from the game's next context, would wait on it for ever: the driver is told to give up. */
+static void call_driver(PssrDevice *device, VkCommandBuffer buffer, struct radv_ps5_pssr_call *call) {
+  device->call(buffer, call);
+  if (call->result != RADV_PS5_PSSR_NOT_HANDLED) return;
+  struct radv_ps5_pssr_call give_up = new_call(RADV_PS5_PSSR_OP_GIVE_UP);
+  device->call(buffer, &give_up);
+  if (give_up.result == RADV_PS5_PSSR_OK) call->result = RADV_PS5_PSSR_CRASHED;
+}
+
 /* The calls that record nothing still go by a command buffer: one of ours, that is never submitted. */
 static bool call_outside(PssrDevice *device, struct radv_ps5_pssr_call *call) {
   const VkCommandPoolCreateInfo pool_info = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
@@ -80,7 +90,7 @@ static bool call_outside(PssrDevice *device, struct radv_ps5_pssr_call *call) {
   bool done = false;
   if (device->allocate_buffers(device->vk, &info, &buffer) == VK_SUCCESS &&
       device->begin(buffer, &begin) == VK_SUCCESS) {
-    device->call(buffer, call);
+    call_driver(device, buffer, call);
     device->end(buffer);
     done = true;
   }
@@ -95,6 +105,7 @@ static const char *result_text(int32_t result) {
     case RADV_PS5_PSSR_NO_LIBRARY: return "PSSR's system library is not there";
     case RADV_PS5_PSSR_NO_MEMORY: return "not enough memory";
     case RADV_PS5_PSSR_CANNOT_RECORD: return "not possible at this point of the command list";
+    case RADV_PS5_PSSR_CRASHED: return "PSSR crashed";
     case RADV_PS5_PSSR_BAD_IMAGE: return "a texture PSSR does not take";
     default: return (uint32_t)result == 0x8a8a0012u ? "the game does not run in PS5 Pro mode" : "PSSR's own error";
   }
@@ -511,7 +522,7 @@ bool pssr_device_dispatch(PssrDevice *device, const ffxDispatchUpscale *dispatch
   call.flags = (frame->reverse_depth ? RADV_PS5_PSSR_REVERSE_DEPTH : 0) |
                (has_exposure ? 0 : RADV_PS5_PSSR_AUTO_EXPOSURE) | (reset ? RADV_PS5_PSSR_RESET : 0);
   if (SUCCEEDED(interop->lpVtbl->BeginVkCommandBufferInterop(interop, (ID3D12CommandList *)list, &buffer))) {
-    device->call(buffer, &call);
+    call_driver(device, buffer, &call);
     interop->lpVtbl->EndVkCommandBufferInterop(interop, (ID3D12CommandList *)list);
   }
   const bool done = call.result == RADV_PS5_PSSR_OK;

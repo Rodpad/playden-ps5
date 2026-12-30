@@ -1,7 +1,7 @@
 From 410200d00f13c68aa4ab8c7f66ea3458a9a2e408 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 12:20:39 +0000
-Subject: [PATCH 1/3] radv/ps5: PSSR from a command buffer
+Subject: [PATCH 1/5] radv/ps5: PSSR from a command buffer
 
 ---
  src/amd/vulkan/meson.build                  |   3 +
@@ -1242,7 +1242,7 @@ index e3063d7..d284a2f 100644
 From 5617d64f283c5b663eac1b08fcea63d4d833ca0f Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 13:31:39 +0000
-Subject: [PATCH 2/3] radv/ps5: take PSSR's functions from the title
+Subject: [PATCH 2/5] radv/ps5: take PSSR's functions from the title
 
 They are in libScePsml's second library, where sceKernelDlsym does not look.
 
@@ -1317,7 +1317,7 @@ index 3dd133f..96a4cfb 100644
 From 30984dc0b2c477da186f39dbbdef0aa31018a6e7 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 14:50:23 +0000
-Subject: [PATCH 3/3] radv/ps5: give PSSR the camera's near and far distances
+Subject: [PATCH 3/5] radv/ps5: give PSSR the camera's near and far distances
 
 The library refuses a frame without them (0x8a81000d): both must be above 0 and
 far the larger.
@@ -1408,6 +1408,327 @@ index c9eee6b..e8cc687 100644
     bool reverse_depth;
     bool auto_exposure;
     bool reset;
+-- 
+2.43.0
+
+
+From b77c2743b806a8fcf3d346544419272684290487 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 15:13:11 +0000
+Subject: [PATCH 4/5] radv/ps5: let PSSR be given up after a call that crashed
+
+Wine ends a driver call that crashes in the middle, so libScePsml's crash
+left PSSR's lock held and the game's next FSR context waited on it for ever
+(Clair Obscur, 2026-12-30). The game's library now says so, on the same
+thread: the lock is freed and the system library is not called again.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_013tqVSKvhR9YZQRiWEypk9K
+---
+ src/amd/vulkan/radv_ps5_pssr.c            |  4 ++
+ src/amd/vulkan/radv_ps5_pssr.h            |  6 ++
+ src/amd/vulkan/winsys/ps5/radv_ps5_psml.c | 72 ++++++++++++++++++-----
+ src/amd/vulkan/winsys/ps5/radv_ps5_psml.h |  3 +
+ 4 files changed, 71 insertions(+), 14 deletions(-)
+
+diff --git a/src/amd/vulkan/radv_ps5_pssr.c b/src/amd/vulkan/radv_ps5_pssr.c
+index 07481a4..23ecbbf 100644
+--- a/src/amd/vulkan/radv_ps5_pssr.c
++++ b/src/amd/vulkan/radv_ps5_pssr.c
+@@ -142,6 +142,10 @@ radv_ps5_CmdSetCheckpoint(VkCommandBuffer commandBuffer, const void *pCheckpoint
+    case RADV_PS5_PSSR_OP_DISPATCH:
+       call->result = radv_ps5_pssr_dispatch(cmd_buffer, call);
+       break;
++   case RADV_PS5_PSSR_OP_GIVE_UP:
++      radv_ps5_psml_give_up();
++      call->result = RADV_PS5_PSSR_OK;
++      break;
+    default:
+       call->result = RADV_PS5_PSSR_BAD_CALL;
+       break;
+diff --git a/src/amd/vulkan/radv_ps5_pssr.h b/src/amd/vulkan/radv_ps5_pssr.h
+index f33e22f..6712cdd 100644
+--- a/src/amd/vulkan/radv_ps5_pssr.h
++++ b/src/amd/vulkan/radv_ps5_pssr.h
+@@ -33,6 +33,10 @@ enum radv_ps5_pssr_op {
+    RADV_PS5_PSSR_OP_DESTROY = 2,
+    /* Records the upscale. */
+    RADV_PS5_PSSR_OP_DISPATCH = 3,
++   /* After a call that came back NOT_HANDLED, on the same thread: Wine ends a
++    * driver call that crashes without a result. PSSR stays off from here on,
++    * and the calls of other threads and later ones are refused, not stuck. */
++   RADV_PS5_PSSR_OP_GIVE_UP = 4,
+ };
+ 
+ enum radv_ps5_pssr_result {
+@@ -47,6 +51,8 @@ enum radv_ps5_pssr_result {
+     * pass, or a query or conditional rendering is open. */
+    RADV_PS5_PSSR_CANNOT_RECORD = -5,
+    RADV_PS5_PSSR_BAD_IMAGE = -6,
++   /* An earlier call crashed (GIVE_UP). */
++   RADV_PS5_PSSR_CRASHED = -7,
+ };
+ 
+ enum radv_ps5_pssr_flags {
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_psml.c b/src/amd/vulkan/winsys/ps5/radv_ps5_psml.c
+index f0993c0..a7249ff 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_psml.c
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_psml.c
+@@ -15,6 +15,8 @@
+ #include "radv_ps5_pssr.h"
+ #include "util/macros.h"
+ #include "util/simple_mtx.h"
++#include "util/u_atomic.h"
++#include "c11/threads.h"
+ 
+ #if defined(__PROSPERO__)
+ #include <ps5platform/kernel.h>
+@@ -127,6 +129,10 @@ struct radv_ps5_psml_context {
+ /* The library is one per process, and so is what it shares between contexts. */
+ static struct {
+    simple_mtx_t lock;
++   /* Who holds the lock, and whether the library crashed (psml_give_up). */
++   thrd_t holder;
++   bool held;
++   bool crashed;
+    bool opened;
+    int open_result;
+    struct psml_functions fn;
+@@ -135,6 +141,36 @@ static struct {
+    struct radv_ps5_psml_context contexts[PSML_MAX_CONTEXTS];
+ } psml = {.lock = SIMPLE_MTX_INITIALIZER};
+ 
++static void
++psml_enter(void)
++{
++   simple_mtx_lock(&psml.lock);
++   psml.holder = thrd_current();
++   p_atomic_set(&psml.held, true);
++}
++
++static void
++psml_leave(void)
++{
++   p_atomic_set(&psml.held, false);
++   simple_mtx_unlock(&psml.lock);
++}
++
++void
++radv_ps5_psml_give_up(void)
++{
++   /* Wine ends a driver call that crashes where it is, so a thread that
++    * crashed inside the library still holds the lock, and only it can tell. */
++   const bool mine = p_atomic_read(&psml.held) && thrd_equal(psml.holder, thrd_current());
++   if (!mine)
++      psml_enter();
++   psml.crashed = true;
++   psml.opened = true;
++   psml.open_result = RADV_PS5_PSSR_CRASHED;
++   psml_leave();
++   fprintf(stderr, "radv/ps5: pssr: a call crashed%s, PSSR stays off\n", mine ? " in libScePsml" : "");
++}
++
+ /* ------------------------------------------------------------- the platform */
+ 
+ #if defined(__PROSPERO__)
+@@ -285,6 +321,10 @@ static int
+ psml_model_dispatch(void *handle, const struct psml_command_space *space, const struct psml_dispatch_param *param)
+ {
+    const struct psml_model_context *const context = handle;
++   /* RADV_PS5_MODEL_PSSR_CRASH=1: a library that lacks its parameters. */
++   const char *const crash = getenv("RADV_PS5_MODEL_PSSR_CRASH");
++   if (crash && !strcmp(crash, "1"))
++      *(volatile int *)NULL;
+    if (!param->width || !param->height || param->width > context->width || param->height > context->height)
+       return (int)0x8a8a000eu;
+    if (!param->output || !param->color)
+@@ -409,9 +449,9 @@ psml_open_locked(void)
+ int
+ radv_ps5_psml_open(void)
+ {
+-   simple_mtx_lock(&psml.lock);
++   psml_enter();
+    const int result = psml_open_locked();
+-   simple_mtx_unlock(&psml.lock);
++   psml_leave();
+    return result;
+ }
+ 
+@@ -447,7 +487,7 @@ radv_ps5_psml_create(uint32_t width, uint32_t height, struct radv_ps5_psml_conte
+    *out = NULL;
+    if (!width || !height || width > 3840 || height > 2160)
+       return RADV_PS5_PSSR_BAD_CALL;
+-   simple_mtx_lock(&psml.lock);
++   psml_enter();
+    struct radv_ps5_psml_context *context = NULL;
+    for (unsigned i = 0; i < PSML_MAX_CONTEXTS && !context; i++) {
+       if (!psml.contexts[i].handle)
+@@ -481,7 +521,7 @@ radv_ps5_psml_create(uint32_t width, uint32_t height, struct radv_ps5_psml_conte
+    }
+    if (status == 0)
+       *out = context;
+-   simple_mtx_unlock(&psml.lock);
++   psml_leave();
+    return status;
+ }
+ 
+@@ -499,9 +539,12 @@ psml_live(const struct radv_ps5_psml_context *context)
+ bool
+ radv_ps5_psml_destroy(struct radv_ps5_psml_context *context)
+ {
+-   simple_mtx_lock(&psml.lock);
++   psml_enter();
+    const bool live = psml_live(context);
+-   if (live) {
++   if (live && psml.crashed) {
++      /* The library is not called again, so it keeps the memory. */
++      context->handle = NULL;
++   } else if (live) {
+       const int status = psml.fn.ReleaseContext(context->handle);
+       context->handle = NULL;
+       /* Memory the library may still hold is not given away. */
+@@ -510,7 +553,7 @@ radv_ps5_psml_destroy(struct radv_ps5_psml_context *context)
+       else
+          fprintf(stderr, "radv/ps5: pssr: scePsmlMfsr2ReleaseContext: 0x%08x\n", (unsigned)status);
+    }
+-   simple_mtx_unlock(&psml.lock);
++   psml_leave();
+    return live;
+ }
+ 
+@@ -518,13 +561,13 @@ int
+ radv_ps5_psml_dispatch_words(struct radv_ps5_psml_context *context, uint32_t *words)
+ {
+    *words = 0;
+-   simple_mtx_lock(&psml.lock);
+-   int status = psml_live(context) ? 0 : RADV_PS5_PSSR_BAD_CALL;
++   psml_enter();
++   int status = psml.crashed ? RADV_PS5_PSSR_CRASHED : psml_live(context) ? 0 : RADV_PS5_PSSR_BAD_CALL;
+    if (status == 0)
+       status = psml.fn.GetDispatchPacketsSizeInDwords(context->handle, words);
+    if (status == 0 && (!*words || *words > PSML_MAX_WORDS))
+       status = RADV_PS5_PSSR_BAD_CALL;
+-   simple_mtx_unlock(&psml.lock);
++   psml_leave();
+    return status;
+ }
+ 
+@@ -549,9 +592,10 @@ radv_ps5_psml_write_dispatch(struct radv_ps5_psml_context *context, const struct
+       .flags = (dispatch->reverse_depth ? PSML_REVERSE_DEPTH : 0) | (dispatch->auto_exposure ? PSML_AUTO_EXPOSURE : 0),
+    };
+    const struct psml_command_space space = {.words = at, .count = words};
+-   simple_mtx_lock(&psml.lock);
+-   const int status = psml_live(context) ? psml.fn.GetDispatchPackets(context->handle, &space, &param)
+-                                         : RADV_PS5_PSSR_BAD_CALL;
+-   simple_mtx_unlock(&psml.lock);
++   psml_enter();
++   int status = psml.crashed ? RADV_PS5_PSSR_CRASHED : psml_live(context) ? 0 : RADV_PS5_PSSR_BAD_CALL;
++   if (status == 0)
++      status = psml.fn.GetDispatchPackets(context->handle, &space, &param);
++   psml_leave();
+    return status;
+ }
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_psml.h b/src/amd/vulkan/winsys/ps5/radv_ps5_psml.h
+index e8cc687..94b1ec4 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_psml.h
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_psml.h
+@@ -46,5 +46,8 @@ bool radv_ps5_psml_destroy(struct radv_ps5_psml_context *context);
+ int radv_ps5_psml_dispatch_words(struct radv_ps5_psml_context *context, uint32_t *words);
+ int radv_ps5_psml_write_dispatch(struct radv_ps5_psml_context *context, const struct radv_ps5_psml_dispatch *dispatch,
+                                  uint32_t *at, uint32_t words);
++/* After a call that crashed, from the thread it crashed on: frees the lock it
++ * held and never calls the library again. */
++void radv_ps5_psml_give_up(void);
+ 
+ #endif /* RADV_PS5_PSML_H */
+-- 
+2.43.0
+
+
+From 790c48105f99732396fd40ec34f6ec087828b5c6 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 15:19:56 +0000
+Subject: [PATCH 5/5] radv/ps5: take PSSR's shared resources from the title
+
+libScePsml only finds its network before the title has its /data grant, so the
+title makes them, and the driver uses those.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_013tqVSKvhR9YZQRiWEypk9K
+---
+ src/amd/vulkan/winsys/ps5/radv_ps5_psml.c | 21 +++++++++++++--------
+ 1 file changed, 13 insertions(+), 8 deletions(-)
+
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_psml.c b/src/amd/vulkan/winsys/ps5/radv_ps5_psml.c
+index a7249ff..476e079 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_psml.c
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_psml.c
+@@ -178,7 +178,7 @@ radv_ps5_psml_give_up(void)
+ #define PSML_SYSMODULE 0x0137u
+ 
+ static int
+-psml_load(struct psml_functions *fn)
++psml_load(struct psml_functions *fn, void **shared)
+ {
+    /* The title loads the module at its start (prospero-win's native start),
+     * since the system refuses it later; then this only finds it. */
+@@ -195,11 +195,13 @@ psml_load(struct psml_functions *fn)
+       return loaded != 0 ? loaded : RADV_PS5_PSSR_NO_LIBRARY;
+    /* They are in the module's second library, libScePsml_mfsr2, which
+     * sceKernelDlsym does not search: the title imports them and says where
+-    * they are (prospero-win's native/pw_psml_ps5.h), in this order. */
+-   const char *const text = getenv("PW_PSML_FUNCTIONS");
++    * they are (prospero-win's native/pw_psml_ps5.h), in this order. The
++    * shared resources, with the network, come last: the library only finds
++    * its files before the title has its /data grant, so the title made them. */
++   const char *const text = getenv("PW_PSML_LIBRARY");
+    void *const *const table = text ? (void *const *)(uintptr_t)strtoull(text, NULL, 16) : NULL;
+    if (!table) {
+-      fprintf(stderr, "radv/ps5: pssr: the title did not say where libScePsml's functions are\n");
++      fprintf(stderr, "radv/ps5: pssr: the title did not start libScePsml\n");
+       return RADV_PS5_PSSR_NO_LIBRARY;
+    }
+    unsigned next = 0;
+@@ -213,6 +215,7 @@ psml_load(struct psml_functions *fn)
+    PSML_TAKE(GetDispatchPacketsSizeInDwords);
+    PSML_TAKE(GetDispatchPackets);
+ #undef PSML_TAKE
++   *shared = table[next];
+    return 0;
+ }
+ 
+@@ -349,8 +352,9 @@ psml_model_dispatch(void *handle, const struct psml_command_space *space, const
+ }
+ 
+ static int
+-psml_load(struct psml_functions *fn)
++psml_load(struct psml_functions *fn, void **shared)
+ {
++   (void)shared;
+    *fn = (struct psml_functions){
+       .Init = psml_model_init,
+       .GetSharedResourcesInitRequirement = psml_model_shared_requirement,
+@@ -436,7 +440,7 @@ psml_open_locked(void)
+    if (psml.opened)
+       return psml.open_result;
+    psml.opened = true;
+-   psml.open_result = psml_load(&psml.fn);
++   psml.open_result = psml_load(&psml.fn, &psml.shared);
+    if (psml.open_result == 0) {
+       const int status = psml.fn.Init();
+       psml.open_result = status == PSML_ALREADY_INITIALIZED ? 0 : status;
+@@ -455,8 +459,9 @@ radv_ps5_psml_open(void)
+    return result;
+ }
+ 
+-/* What every context shares, for outputs up to 4K, or 8K once one asks. Made
+- * with the first context and kept: the library allows one. */
++/* What every context shares, for outputs up to 4K, kept: the library allows
++ * one. On the console the title made it (psml_load); the model's is made with
++ * the first context. */
+ static int
+ psml_share_locked(void)
+ {
 -- 
 2.43.0
 
