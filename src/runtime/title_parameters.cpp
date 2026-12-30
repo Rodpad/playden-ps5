@@ -15,9 +15,8 @@ struct Span {
   std::uint64_t value = 0;
 };
 
-// The digits after the one "attribute3" key; nothing for a second key, a sign, a fraction or an exponent.
-std::optional<Span> Attribute3Span(const std::string& param) {
-  static constexpr std::string_view key = "\"attribute3\"";
+// The digits after the one key (with its quotes); nothing for a second key, a sign, a fraction or an exponent.
+std::optional<Span> NumberSpan(const std::string& param, std::string_view key) {
   const auto at = param.find(key);
   if (at == std::string::npos || param.find(key, at + key.size()) != std::string::npos) return std::nullopt;
   auto cursor = param.find_first_not_of(" \t\r\n", at + key.size());
@@ -36,6 +35,8 @@ std::optional<Span> Attribute3Span(const std::string& param) {
   if (after == std::string::npos || (param[after] != ',' && param[after] != '}')) return std::nullopt;
   return span;
 }
+
+std::optional<Span> Attribute3Span(const std::string& param) { return NumberSpan(param, "\"attribute3\""); }
 
 constexpr std::string_view kDownloadDataKey = "\"downloadDataSize\"";
 
@@ -81,6 +82,21 @@ bool AddTitleProMode(std::string* param_json) {
   // The entry must be the title's own, not a nested object's that held the attribute3.
   if (!TitleHasProMode(edited)) return false;
   *param_json = std::move(edited);
+  return true;
+}
+
+std::optional<bool> TitleShowsHdr(const std::string& param_json) {
+  const auto span = NumberSpan(param_json, "\"attribute\"");
+  if (!span) return std::nullopt;
+  return (span->value & kTitleAttributeHdr) != 0;
+}
+
+bool SetTitleHdr(std::string* param_json, bool shows) {
+  if (!param_json) return false;
+  const auto span = NumberSpan(*param_json, "\"attribute\"");
+  if (!span) return false;
+  const auto value = shows ? span->value | kTitleAttributeHdr : span->value & ~kTitleAttributeHdr;
+  param_json->replace(span->begin, span->end - span->begin, std::to_string(value));
   return true;
 }
 

@@ -77,7 +77,7 @@ RuntimeKit AnyTitleKit(const fs::path& kit, const std::string& attribute3 = "64"
   auto admitted = SyntheticKit(kit);
   const auto param = kit / "titles/variant/sce_sys/param.json";
   Write(param,
-        "{\n  \"attribute3\": " + attribute3 + ",\n  \"conceptId\": \"78000\",\n  \"contentId\": \"UP9000-FAKE78000_00-PROSPEROWIN00001\",\n"
+        "{\n  \"attribute\": 0,\n  \"attribute3\": " + attribute3 + ",\n  \"conceptId\": \"78000\",\n  \"contentId\": \"UP9000-FAKE78000_00-PROSPEROWIN00001\",\n"
         "  \"downloadDataSize\": 256,\n  \"localizedParameters\": {\n    \"en-US\": {\n      \"titleName\": \"Prospero Win\"\n    }\n  },\n"
         "  \"titleId\": \"FAKE78000\"\n}\n", 0644);
   for (auto& file : admitted.view.files)
@@ -359,7 +359,8 @@ void RegisterTitleAgainFreesTheDownloadArea() {
 // FSR/XeSS upscaling = PSSR needs a PS5 Pro title. The console keeps the parameters a title was registered with, so changing
 // the row on a prepared game makes its title out of date, and Update registers it again with the new ones; a game first
 // prepared with the row on gets them at once.
-void FsrUpscalingRegistersAPs5ProTitle(bool on_from_the_start) {
+void SettingRegistersATitleMode(const std::string& capability, const std::string& row, const std::string& value,
+                               bool (*has_mode)(const std::string&), bool on_from_the_start) {
   Fixture fixture;
   auto config = fixture.Config();
   config.host_namespace_prefix = fixture.root;
@@ -372,7 +373,8 @@ void FsrUpscalingRegistersAPs5ProTitle(bool on_from_the_start) {
     return fs::is_regular_file(bottle / "system.reg") && fs::is_regular_file(bottle / "user.reg");
   };
   auto kit = AnyTitleKit(fixture.root / "kit");
-  kit.capabilities.push_back(kKitFsrPssr);
+  kit.capabilities.push_back(capability);
+  kit.capabilities.push_back(kKitOpenGLZink);  // without it no variables are written, and HDR is not offered
   std::sort(kit.capabilities.begin(), kit.capabilities.end());
   config.admit_kit = [&kit](std::string*) { return std::optional<RuntimeKit>(kit); };
   std::atomic<unsigned> uuids{0};
@@ -385,11 +387,11 @@ void FsrUpscalingRegistersAPs5ProTitle(bool on_from_the_start) {
   config.removal_confirm_polls = 3;
   config.removal_poll_interval = std::chrono::milliseconds(1);
   std::atomic<int> revision{0};
-  std::atomic<bool> pssr{on_from_the_start};
+  std::atomic<bool> setting{on_from_the_start};
   config.settings_record = [&](const playden::GameId&) -> std::optional<GameSettingsRecord> {
     GameSettingsRecord record;
     record.revision = revision;
-    if (pssr) record.overrides["fsr_upscaling"] = "pssr";
+    if (setting) record.overrides[row] = value;
     return record;
   };
   Write(fixture.root / "data/homebrew/FAKE77031/games/220/hl2.exe", "existing-game", 0644);
@@ -407,8 +409,8 @@ void FsrUpscalingRegistersAPs5ProTitle(bool on_from_the_start) {
     host.Prepare(Hl2());
     const auto done = WaitFor(host, settled, 60);
     if (done.refusals.count(220)) std::fprintf(stderr, "prepare refused: %s\n", done.refusals.at(220).c_str());
-    CHECK(!done.refusals.count(220) && done.installs[0].title_current && done.installs[0].title_pro_mode_current);
-    CHECK(TitleHasProMode(Read(param)) == on_from_the_start);
+    CHECK(!done.refusals.count(220) && done.installs[0].title_current && done.installs[0].title_modes_current);
+    CHECK(has_mode(Read(param)) == on_from_the_start);
     host.Shutdown();
   }
   Write(save, "player-save", 0600);
@@ -431,7 +433,7 @@ void FsrUpscalingRegistersAPs5ProTitle(bool on_from_the_start) {
     ++removals;
     CHECK(title == "FAKE78001");
     // The console must read the new parameters when it registers the title.
-    CHECK(TitleHasProMode(Read(param)) == pssr);
+    CHECK(has_mode(Read(param)) == setting);
     registered = false;
     return TitleRemoverResult{true, 0u, "answered"};
   };
@@ -441,7 +443,7 @@ void FsrUpscalingRegistersAPs5ProTitle(bool on_from_the_start) {
   bool on = on_from_the_start;
   for (int change = 1; change <= 2; ++change) {
     on = !on;
-    pssr = on;
+    setting = on;
     ++revision;
     if (change == 2) {
       // Play pressed before the saved settings were applied (Clair Obscur's first run): it applies them itself, and
@@ -450,8 +452,8 @@ void FsrUpscalingRegistersAPs5ProTitle(bool on_from_the_start) {
       host.Play(220);
       const auto played = WaitFor(host, [plays](const RuntimeSnapshot& s) { return s.plays_handled > plays; }, 60);
       CHECK(!played.play_refusals_for_player.count(220) && played.play_refusals.count(220) && played.play_refusal_codes.count(220));
-      CHECK(played.play_refusal_codes.at(220) == kPlayRefusalTitleProMode && !played.launch);
-      CHECK(!played.installs[0].title_current && !played.installs[0].title_pro_mode_current);
+      CHECK(played.play_refusal_codes.at(220) == kPlayRefusalTitleModes && !played.launch);
+      CHECK(!played.installs[0].title_current && !played.installs[0].title_modes_current);
     }
     // Saving the settings publishes them; the title then waits for Update.
     const auto handled = host.Snapshot().maintenance_handled;
@@ -459,15 +461,15 @@ void FsrUpscalingRegistersAPs5ProTitle(bool on_from_the_start) {
     const auto applied = WaitFor(host, [handled](const RuntimeSnapshot& s) { return s.maintenance_handled > handled; }, 60);
     if (!applied.maintenance.at(220).ok) std::fprintf(stderr, "apply: %s\n", applied.maintenance.at(220).message.c_str());
     CHECK(applied.maintenance.at(220).ok);
-    CHECK(!applied.installs[0].title_current && !applied.installs[0].title_pro_mode_current &&
+    CHECK(!applied.installs[0].title_current && !applied.installs[0].title_modes_current &&
           applied.installs[0].runtime_current);
-    CHECK(TitleHasProMode(Read(param)) == !on && removals == change - 1);
+    CHECK(has_mode(Read(param)) == !on && removals == change - 1);
     const auto prepares = host.Snapshot().prepares_handled;
     host.Prepare(Hl2());
     const auto updated = WaitFor(host, [&](const RuntimeSnapshot& s) { return s.prepares_handled > prepares && settled(s); }, 60);
     if (updated.refusals.count(220)) std::fprintf(stderr, "update refused: %s\n", updated.refusals.at(220).c_str());
     CHECK(!updated.refusals.count(220) && removals == change);
-    CHECK(TitleHasProMode(Read(param)) == on && Read(save) == "player-save");
+    CHECK(has_mode(Read(param)) == on && Read(save) == "player-save");
     registered = true;
     if (updated.installs[0].awaiting_registration) {
       const auto again = host.Snapshot().prepares_handled;
@@ -476,7 +478,7 @@ void FsrUpscalingRegistersAPs5ProTitle(bool on_from_the_start) {
     }
     const auto ready = host.Snapshot();
     CHECK(ready.installs[0].state == PreparationState::kReady && ready.installs[0].title_current &&
-          ready.installs[0].title_pro_mode_current);
+          ready.installs[0].title_modes_current);
   }
   host.Shutdown();
 }
@@ -16646,8 +16648,11 @@ int main(int argc, char** argv) {
   TitleRefusalNamesTheSourceThatCannotAnswer();
   AnyTitleKitMakesTheGameItsOwnTitle();
   DisplayVrrKitDeclaresTheTitleVrrSupported();
-  FsrUpscalingRegistersAPs5ProTitle(false);
-  FsrUpscalingRegistersAPs5ProTitle(true);
+  const auto shows_hdr = [](const std::string& param) { return TitleShowsHdr(param) == true; };
+  for (const bool on : {false, true}) {
+    SettingRegistersATitleMode(kKitFsrPssr, "fsr_upscaling", "pssr", TitleHasProMode, on);
+    SettingRegistersATitleMode(kKitDisplayHdr, "hdr", "auto", shows_hdr, on);
+  }
   GameTitleAsksForNoDownloadData();
   RegisterTitleAgainFreesTheDownloadArea();
   PreparationEndsAwaitingRegistration();

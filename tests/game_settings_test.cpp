@@ -193,8 +193,8 @@ int main(int argc, char** argv) {
     const std::vector<std::string> expected = {
         "launch_option", "program", "start_through_launcher", "launcher_controller_preset", "extra_arguments",
         "steam_features", "steam_sign_in", "game_invites", "epic_sign_in", "ubisoft_connect", "ea_app",
-        "resolution", "refresh", "frame_limit", "framegen", "vsync", "performance_overlay", "overlay_detail", "scaling",
-        "window_view",
+        "resolution", "refresh", "frame_limit", "framegen", "hdr", "hdr_white", "hdr_peak", "vsync",
+        "performance_overlay", "overlay_detail", "scaling", "window_view",
         "controller", "usb_controllers", "controller_layout", "controller_preset", "touchpad_hold", "touchpad_hold_layout",
         "touchpad_hold_controller",
         "pointer_stick", "pointer_speed", "rumble",
@@ -1604,6 +1604,44 @@ int main(int argc, char** argv) {
     // Without PSSR the scales do nothing.
     CHECK(scale_line({{"pssr_scale", "2.5"}, {"pssr_scale_performance", "3.0"}}).empty());
     CHECK(settings.values.at("pssr_scale").reason == "Only with FSR/XeSS upscaling = PSSR.");
+  }
+  // HDR reaches the driver, and DXVK's report of the display to the game, through the profile's [environment]. Off is the default.
+  {
+    const auto hdr_kit = KitCapabilitiesFromManifest({"dxvk", kKitDisplayHdr, kKitEnvironment, kKitOpenGLZink}, false);
+    CHECK(hdr_kit.display_hdr && !KitCapabilitiesFromManifest({"dxvk", kKitEnvironment, kKitOpenGLZink}, false).display_hdr);
+    const auto line = [&](const std::string& name, const std::map<std::string, std::string>& overrides) {
+      CHECK(BuildEffectiveSettings(hl2, nullptr, overrides, hdr_kit, &settings, &error));
+      CHECK(RenderProsperoProfile(hl2, settings, target, &profile, &reason));
+      CHECK(CheckProsperoProfile(profile.text, &reason, {.environment_section = true, .debug_env = true}));
+      const std::string key = "\n" + name + " = ";
+      const auto at = profile.text.find(key);
+      CHECK(at == profile.text.rfind(key));
+      return at == std::string::npos ? std::string()
+                                     : profile.text.substr(at + key.size(), profile.text.find('\n', at + 1) - at - key.size());
+    };
+    CHECK(line(kHdrVariable, {}).empty() && line(kDxvkHdrVariable, {}).empty() && !UsesHdr(settings));
+    CHECK(settings.values.at("hdr").available && settings.values.at("hdr_white").reason == "Only with HDR = Auto HDR.");
+    CHECK(line(kHdrVariable, {{"hdr", "game"}, {"hdr_white", "300"}}) == "game" && UsesHdr(settings));
+    CHECK(line(kDxvkHdrVariable, {{"hdr", "game"}}) == "1");
+    CHECK(line(kHdrVariable, {{"hdr", "auto"}}) == "auto:200:600" && UsesHdr(settings));
+    CHECK(line(kHdrVariable, {{"hdr", "auto"}, {"hdr_white", "150"}, {"hdr_peak", "1000"}}) == "auto:150:1000");
+    CHECK(line(kDxvkHdrVariable, {{"hdr", "auto"}}) == "1");
+    // Typed in Environment variables, each goes as typed.
+    CHECK(line(kHdrVariable, {{"hdr", "auto"}, {"environment", "MESA_VIDEOOUT_HDR=auto:250:900"}}) == "auto:250:900");
+    CHECK(line(kDxvkHdrVariable, {{"hdr", "auto"}, {"environment", "DXVK_HDR=0"}}) == "0");
+    CHECK(!ValidateSettingValue(hl2, "hdr_peak", "5000", &reason) && !ValidateSettingValue(hl2, "hdr", "on", &reason));
+    // Without the capability, before the title runs this kit's runtime, or without DXVK or OpenGL, it adds nothing.
+    CHECK(BuildEffectiveSettings(hl2, nullptr, {{"hdr", "auto"}}, dxvk_kit, &settings, &error));
+    CHECK(!UsesHdr(settings) && HdrValue(settings).empty());
+    CHECK(settings.values.at("hdr").reason == "Needs a runtime kit with HDR.");
+    const auto older_title = KitForTitleRuntime(hdr_kit, false);
+    CHECK(!older_title.display_hdr && older_title.display_hdr_needs_update && KitForTitleRuntime(hdr_kit, true).display_hdr);
+    CHECK(KitDependsOnTitleRuntime(hdr_kit));
+    CHECK(BuildEffectiveSettings(hl2, nullptr, {{"hdr", "auto"}}, older_title, &settings, &error) && !UsesHdr(settings));
+    auto gdi_game = hl2;
+    gdi_game.graphics = "gdi";
+    CHECK(BuildEffectiveSettings(gdi_game, nullptr, {{"hdr", "auto"}}, hdr_kit, &settings, &error) && !UsesHdr(settings));
+    CHECK(settings.values.at("hdr").reason == "Only with DXVK or OpenGL.");
   }
   auto gdi = hl2;
   gdi.graphics = "gdi";

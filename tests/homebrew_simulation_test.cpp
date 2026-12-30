@@ -582,6 +582,30 @@ void t08c_pssr_scales(const std::filesystem::path& fixtures, const std::filesyst
     check(scales().empty(), "PSSR: the scales go with it");
 }
 
+// Auto HDR's brightness is listed under HDR, only for a game that uses it.
+void t08d_hdr_brightness(const std::filesystem::path& fixtures, const std::filesystem::path& profile) {
+    namespace rt = playden::runtime;
+    playden::homebrew::Simulation simulation(fixtures, profile);
+    load_settings_data(simulation, fixtures);
+    simulation.SetGameSettingsFile(profile.string() + ".hdr-settings");
+    simulation.SetKitCapabilities(rt::KitCapabilitiesFromManifest({"dxvk", rt::kKitDisplayHdr, rt::kKitOpenGLZink}, true));
+    simulation.action("details:900001");
+    activate(simulation, "details-more");
+    activate(simulation, "game-settings");
+    activate(simulation, "change-settings");
+    const auto brightness = [&] { return find_row(simulation, "setting-hdr_white") && find_row(simulation, "setting-hdr_peak"); };
+    check(find_row(simulation, "setting-hdr") && find_row(simulation, "setting-hdr")->enabled &&
+              !find_row(simulation, "setting-hdr_white") && !find_row(simulation, "setting-hdr_peak"),
+          "HDR: off, without brightness rows");
+    activate(simulation, "setting-hdr");
+    activate(simulation, "choice-1");
+    check(simulation.state().game_settings.at(SteamId(900001)).overrides.at("hdr") == "game" && !brightness(),
+          "HDR: a game's own has its own brightness");
+    activate(simulation, "setting-hdr");
+    activate(simulation, "choice-2");
+    check(brightness(), "HDR: Auto HDR lists its brightness");
+}
+
 void t08b_settings_sheet_rules(const std::filesystem::path& fixtures, const std::filesystem::path& profile) {
     namespace rt = playden::runtime;
     playden::homebrew::Simulation simulation(fixtures, profile);
@@ -610,7 +634,7 @@ void t08b_settings_sheet_rules(const std::filesystem::path& fixtures, const std:
     const std::vector<std::string> top(keys.begin(), keys.begin() + std::min<std::size_t>(keys.size(), 25));
     check(top == std::vector<std::string>{"heading-game", "setting-launch_option", "setting-extra_arguments",
                                           "heading-display", "setting-resolution", "setting-refresh", "setting-frame_limit",
-                                          "setting-framegen", "setting-vsync", "setting-performance_overlay", "setting-overlay_detail",
+                                          "setting-framegen", "setting-hdr", "setting-vsync", "setting-performance_overlay", "setting-overlay_detail",
                                           "setting-scaling", "setting-window_view", "heading-controls", "controller-panel", "heading-sound",
                                           "setting-volume", "setting-microphone", "section-compatibility", "section-advanced", "divider",
                                           "cancel"},
@@ -6384,6 +6408,7 @@ int main(int argc, char** argv) {
     t08b_settings_sheet_rules(fixtures, profile);
     settings_revision_exhaustion_preserves_record(fixtures, profile);
     t08c_pssr_scales(fixtures, profile);
+    t08d_hdr_brightness(fixtures, profile);
     controller_layout_replaces_rows(fixtures, profile);
     controller_panel(fixtures, profile);
     controller_layout_my_templates(fixtures, profile);

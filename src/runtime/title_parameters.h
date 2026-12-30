@@ -33,6 +33,17 @@ bool TitleHasProMode(const std::string& param_json);
 // layout. There is no way back: a title without PS5 Pro mode is written from the kit's own parameters.
 bool AddTitleProMode(std::string* param_json);
 
+// param.json attribute bit of a title that shows HDR. The console picks SDR or HDR for a title's whole run when it starts,
+// and refuses HDR10 buffers (0x80290003) in a title without the bit.
+inline constexpr std::uint64_t kTitleAttributeHdr = 0x20000000;
+
+// Whether the title says it shows HDR, or nothing when param.json has no single plain decimal "attribute".
+std::optional<bool> TitleShowsHdr(const std::string& param_json);
+
+// Sets or clears that bit in param.json's single plain decimal "attribute"; the rest of the text is kept as it is.
+// False, with param_json unchanged, for any other layout.
+bool SetTitleHdr(std::string* param_json, bool shows);
+
 // Removes param.json's single top-level plain decimal "downloadDataSize" entry, the rest of the text kept as it is.
 // The system gives a title with one a download-data area of that many MiB (/download0, which a game title never
 // uses): it makes /user/download/<ID>/download0.dat when the title is registered, fully allocated, and keeps the

@@ -370,7 +370,7 @@ struct RuntimeInstallView {
   bool title_current = true;
   // False when only registering the title again puts it in, or takes it out of, PS5 Pro mode as the game's settings want
   // (FSR/XeSS upscaling = PSSR). title_current is false then too: Update does it.
-  bool title_pro_mode_current = true;
+  bool title_modes_current = true;
   // What the game's Steam page said about Denuvo when Playden last read it (RuntimeInstall::store_drm); empty while
   // unknown, and the controller reads the page then.
   std::string store_drm;
@@ -523,9 +523,9 @@ inline constexpr const char* kPlayRefusalPublisherUnsupported = "publisher-unsup
 // The pack lists the game as untested and the player hasn't been told yet: the UI says so, then plays
 // with Play(…, untested_seen = true).
 inline constexpr const char* kPlayRefusalPublisherUntested = "publisher-untested";
-// Play found that the title has to be registered again for the settings it just published (title_pro_mode_current): the
+// Play found that the title has to be registered again for the settings it just published (title_modes_current): the
 // controller has it updated and starts the game after that.
-inline constexpr const char* kPlayRefusalTitleProMode = "title-pro-mode";
+inline constexpr const char* kPlayRefusalTitleModes = "title-modes";
 // RuntimeLaunchView::code of a failed session the publisher refused because the account doesn't hold the game yet
 // (#1275): the message says how to add it, and the UI shows it instead of "couldn't start".
 inline constexpr const char* kLaunchPublisherNotActivated = "publisher-not-activated";
@@ -1467,20 +1467,27 @@ class RuntimeHost {
   static bool KitDeclaresVariableRefresh(const Composition& composition);
   // The title's written parameters declare VRR support exactly when the kit can (an unreadable layout counts as current).
   bool TitleVariableRefreshCurrent(const Composition& composition, const runtime::RuntimeInstall& record) const;
-  // The game's saved settings have its FSR answered with PSSR on the installed kit, which only a PS5 Pro title can.
-  bool WantsProMode(Composition& composition, const runtime::RuntimeInstall& record);
-  // The title is a PS5 Pro title exactly when its settings want one. Not so, Update registers it again: the console
-  // keeps the parameters a title was registered with.
-  bool TitleProModeCurrent(Composition& composition, const runtime::RuntimeInstall& record);
+  // What a title says of itself that the game's settings decide: a PS5 Pro title (its FSR answered with PSSR), and one
+  // that shows HDR.
+  struct TitleModes {
+    bool pro = false;
+    bool hdr = false;
+  };
+  // As the game's saved settings want them on the installed kit.
+  TitleModes WantedTitleModes(Composition& composition, const runtime::RuntimeInstall& record);
+  static TitleModes TitleModesOf(const std::string& param_json);
+  // The title has exactly the modes its settings want. Not so, Update registers it again: the console keeps the
+  // parameters a title was registered with.
+  bool TitleModesCurrent(Composition& composition, const runtime::RuntimeInstall& record);
   // The game's own icon file name in its folder (homebrew/gog_icon.hpp), empty when it has none.
   std::string GameIconFile(const runtime::RuntimeInstall& record) const;
   // The title's icon was written for the game's icon file it now has (none counts for metadata written
   // before sources were recorded). `icon_file`: GameIconFile(record).
   bool TitleIconCurrent(const Composition& composition, const runtime::RuntimeInstall& record,
                         const std::string& icon_file) const;
-  // Writes the game's own title name (and icon) for its PS5 title, a PS5 Pro title when pro_mode is set.
+  // Writes the game's own title name (and icon) for its PS5 title, with the given modes.
   runtime::PackageActionResult WriteTitleMetadata(Composition& composition, const runtime::RuntimeInstall& record,
-                                                  const std::string& title_name, bool pro_mode);
+                                                  const std::string& title_name, const TitleModes& modes);
   // Polls a pending launch session and ends it once its outcome is final.
   // Returns true while a session is still undecided.
   bool PollLaunch(Composition& composition);

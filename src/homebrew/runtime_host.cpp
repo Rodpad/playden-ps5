@@ -4092,14 +4092,14 @@ static bool ArtifactsBound(const auto& kit_artifacts, const rt::RuntimeInstall& 
 }
 
 void RuntimeHost::PublishInstalls(Composition& composition, const std::string& only) {
-  // title_current, title_pro_mode_current, runtime_current, setup_other_kit, title_icon_current, title_icon_file,
+  // title_current, title_modes_current, runtime_current, setup_other_kit, title_icon_current, title_icon_file,
   // title_kit_version
   std::map<std::string, std::tuple<bool, bool, bool, bool, bool, std::string, std::optional<rt::KitVersion>>> checked;
   std::map<std::string, bool> opens_bottle;  // the others' OpensBottle, as last found
   if (!only.empty()) {
     std::lock_guard<std::mutex> lock(mutex_);
     for (const auto& view : snapshot_.installs) {
-      checked[view.install_id] = {view.title_current, view.title_pro_mode_current, view.runtime_current,
+      checked[view.install_id] = {view.title_current, view.title_modes_current, view.runtime_current,
                                   view.setup_other_kit, view.title_icon_current, view.title_icon_file,
                                   view.title_kit_version};
       opens_bottle[view.install_id] = view.opens_bottle;
@@ -4130,14 +4130,14 @@ void RuntimeHost::PublishInstalls(Composition& composition, const std::string& o
       view.failure_code = record.last_failure->code;
     }
     if (const auto kept = checked.find(record.install_id); !only.empty() && record.install_id != only && kept != checked.end()) {
-      std::tie(view.title_current, view.title_pro_mode_current, view.runtime_current, view.setup_other_kit,
+      std::tie(view.title_current, view.title_modes_current, view.runtime_current, view.setup_other_kit,
                view.title_icon_current, view.title_icon_file, view.title_kit_version) = kept->second;
     } else if (record.state == rt::PreparationState::kReady && composition.kit) {
       const bool files_current = composition.installer->TitleCurrent(record);
       view.title_current = files_current && composition.installer->TitleMetadataCurrent(record) && TitleNameCurrent(composition, record) &&
                            TitleVariableRefreshCurrent(composition, record);
-      view.title_pro_mode_current = TitleProModeCurrent(composition, record);
-      view.title_current = view.title_current && view.title_pro_mode_current;
+      view.title_modes_current = TitleModesCurrent(composition, record);
+      view.title_current = view.title_current && view.title_modes_current;
       const auto icon_file = GameIconFile(record);
       if (!icon_file.empty()) view.title_icon_file = record.install_path + "/" + icon_file;
       view.title_icon_current = TitleIconCurrent(composition, record, icon_file);
@@ -5730,10 +5730,10 @@ void RuntimeHost::RunPlay(Composition& c, std::uint32_t app_id, const std::strin
       // The settings may have changed after Play saw a current title (Play pressed while they were still being saved,
       // or before the Cloud check): the title is registered again before the game starts, not after.
       if (idle && settings.empty() && setup_program.empty())
-        if (const auto latest = c.records.Find(record->install_id); latest && !TitleProModeCurrent(c, *latest)) {
+        if (const auto latest = c.records.Find(record->install_id); latest && !TitleModesCurrent(c, *latest)) {
           PublishInstalls(c, record->install_id);
-          settings = "Press Play again: the game's PS5 title has to be set up for FSR/XeSS upscaling first.";
-          refusal_code = kPlayRefusalTitleProMode;
+          settings = "Press Play again: the game's PS5 title has to be set up for its new settings first.";
+          refusal_code = kPlayRefusalTitleModes;
         }
       bool placed = false;
       if (idle && settings.empty())
@@ -5987,28 +5987,34 @@ bool RuntimeHost::TitleVariableRefreshCurrent(const Composition& c, const rt::Ru
   return ((*attribute3 & rt::kTitleAttribute3VariableRefresh) != 0) == KitDeclaresVariableRefresh(c);
 }
 
-bool RuntimeHost::WantsProMode(Composition& c, const rt::RuntimeInstall& record) {
-  if (!c.kit) return false;
+RuntimeHost::TitleModes RuntimeHost::WantedTitleModes(Composition& c, const rt::RuntimeInstall& record) {
+  if (!c.kit) return {};
   // As the installed kit gives them: a title still to be updated gets its parameters in the same Update.
   const auto kit = rt::KitCapabilitiesFromManifest(c.kit->capabilities, true);
-  if (!kit.fsr_pssr) return false;
+  if (!kit.fsr_pssr && !kit.display_hdr) return {};
   const auto* recipe = RecipeOf(c, record);
-  if (!recipe) return false;
+  if (!recipe) return {};
   auto saved = config_.settings_record ? config_.settings_record(GameOf(record)) : std::nullopt;
   const auto resolved = saved ? RecordPreset(c, &*saved) : std::nullopt;
   static const std::map<std::string, std::string> none;
   rt::EffectiveSettings settings;
   rt::SettingsError error;
-  return rt::BuildEffectiveSettings(*recipe, resolved ? &*resolved : nullptr, saved ? saved->overrides : none, kit,
-                                    &settings, &error) &&
-         rt::UsesFsrPssr(settings);
+  if (!rt::BuildEffectiveSettings(*recipe, resolved ? &*resolved : nullptr, saved ? saved->overrides : none, kit, &settings,
+                                  &error))
+    return {};
+  return {rt::UsesFsrPssr(settings), rt::UsesHdr(settings)};
 }
 
-bool RuntimeHost::TitleProModeCurrent(Composition& c, const rt::RuntimeInstall& record) {
+RuntimeHost::TitleModes RuntimeHost::TitleModesOf(const std::string& param_json) {
+  return {rt::TitleHasProMode(param_json), rt::TitleShowsHdr(param_json).value_or(false)};
+}
+
+bool RuntimeHost::TitleModesCurrent(Composition& c, const rt::RuntimeInstall& record) {
   const auto param = InstalledTitleParameters(record);
   // Writing again would not change a layout Playden can't edit.
   if (!param || !rt::TitleAttribute3(*param)) return true;
-  return rt::TitleHasProMode(*param) == WantsProMode(c, record);
+  const auto wanted = WantedTitleModes(c, record);
+  return rt::TitleHasProMode(*param) == wanted.pro && rt::TitleShowsHdr(*param).value_or(wanted.hdr) == wanted.hdr;
 }
 
 bool RuntimeHost::TitleNameCurrent(const Composition& c, const rt::RuntimeInstall& record) const {
@@ -6045,7 +6051,7 @@ bool RuntimeHost::TitleIconCurrent(const Composition& c, const rt::RuntimeInstal
 }
 
 rt::PackageActionResult RuntimeHost::WriteTitleMetadata(Composition& c, const rt::RuntimeInstall& record,
-                                                       const std::string& title_name, bool pro_mode) {
+                                                       const std::string& title_name, const TitleModes& modes) {
   const auto failed = [](std::string message) {
     return rt::PackageActionResult{rt::PackageActionState::kFailed, "title-metadata", std::move(message)};
   };
@@ -6092,8 +6098,10 @@ rt::PackageActionResult RuntimeHost::WriteTitleMetadata(Composition& c, const rt
   const bool variable_refresh = KitDeclaresVariableRefresh(c);
   if (!rt::SetTitleVariableRefresh(&param, variable_refresh))
     Log("title metadata app=" + std::to_string(record.runtime_number) + " keeps the kit's attribute3: unexpected layout");
-  if (pro_mode && !rt::AddTitleProMode(&param))
+  if (modes.pro && !rt::AddTitleProMode(&param))
     return failed("The runtime kit's title parameters can't be made for PS5 Pro.");
+  if (!rt::SetTitleHdr(&param, modes.hdr) && modes.hdr)
+    return failed("The runtime kit's title parameters can't be made for HDR.");
   // No download-data area: a game title never uses /download0, and the system would keep a 256 MiB
   // download0.dat per title for it (#1001).
   const bool download_data_removed = rt::RemoveTitleDownloadData(&param);
@@ -6113,7 +6121,8 @@ rt::PackageActionResult RuntimeHost::WriteTitleMetadata(Composition& c, const rt
                                        : std::nullopt;
   Log("title metadata app=" + std::to_string(record.runtime_number) + " name=" + name + " icon=" +
       (icon ? std::to_string(icon->size()) + "B" : std::string("kit")) + (icon_file.empty() ? "" : " icon-file=" + icon_file) +
-      " vrr=" + (variable_refresh ? "1" : "0") + " pro=" + (pro_mode ? "1" : "0") + " download-data=" + (download_data_removed ? "none" : "kit"));
+      " vrr=" + (variable_refresh ? "1" : "0") + " pro=" + (modes.pro ? "1" : "0") + " hdr=" + (modes.hdr ? "1" : "0") +
+      " download-data=" + (download_data_removed ? "none" : "kit"));
   return c.installer->WriteTitleMetadata(record, param, icon, IconSourceOf(icon_file));
 }
 
@@ -6957,8 +6966,8 @@ std::string RuntimeHost::RunPrepare(Composition& c, const RuntimePrepareRequest&
         Log("prepare keeps no store art app=" + std::to_string(record.runtime_number) + ": " + seeded.message);
     }
     if (!c.installer->TitleMetadataCurrent(record) || !TitleVariableRefreshCurrent(c, record) ||
-        !TitleProModeCurrent(c, record) || !TitleIconCurrent(c, record, GameIconFile(record))) {
-      const auto written = WriteTitleMetadata(c, record, request.title_name, WantsProMode(c, record));
+        !TitleModesCurrent(c, record) || !TitleIconCurrent(c, record, GameIconFile(record))) {
+      const auto written = WriteTitleMetadata(c, record, request.title_name, WantedTitleModes(c, record));
       if (written.state != rt::PackageActionState::kComplete) return written.message;
     }
     return {};
@@ -7013,10 +7022,10 @@ std::string RuntimeHost::RunPrepare(Composition& c, const RuntimePrepareRequest&
                                     TitleVariableRefreshCurrent(c, *existing) &&
                                     TitleIconCurrent(c, *existing, GameIconFile(*existing));
       if (!metadata_current) {
-        // PS5 Pro mode stays as the title is registered: the registration at the end changes both together.
+        // PS5 Pro mode and HDR stay as the title is registered: the registration at the end changes all together.
         const auto installed = InstalledTitleParameters(*existing);
         const auto written = WriteTitleMetadata(c, *existing, request.title_name,
-                                                installed && rt::TitleHasProMode(*installed));
+                                                installed ? TitleModesOf(*installed) : TitleModes{});
         if (written.state != rt::PackageActionState::kComplete) return written.message;
       }
       if (!c.installer->TitleCurrent(*existing) || !metadata_current) {
@@ -7122,14 +7131,15 @@ std::string RuntimeHost::RunPrepare(Composition& c, const RuntimePrepareRequest&
         if (!refused.empty()) return refused;
         changed = changed || republished;
       }
-      // FSR/XeSS upscaling was changed: the console only takes a title in or out of PS5 Pro mode when it registers it.
+      // FSR/XeSS upscaling or HDR was changed: the console only takes a title in or out of PS5 Pro mode or HDR when it
+      // registers it.
       {
         const auto current = c.records.Find(existing->install_id);
         if (!current) return "The game's install record is missing.";
-        if (!TitleProModeCurrent(c, *current)) {
+        if (!TitleModesCurrent(c, *current)) {
           bool registered = false;
           const auto message = RegisterTitleAgain(c, *current, &registered);
-          Log("update pro mode app=" + std::to_string(request.runtime_number) + " registered=" +
+          Log("update title modes app=" + std::to_string(request.runtime_number) + " registered=" +
               std::to_string(registered) + " message=" + message);
           return registered ? std::string{} : message;
         }
@@ -7708,7 +7718,7 @@ std::string RuntimeHost::RegisterTitleAgain(Composition& c, const rt::RuntimeIns
     if (const auto found = title_names_.find(ready.runtime_number); found != title_names_.end()) name = found->second;
   }
   if (name.empty()) name = InstalledTitleName(ready).value_or(std::string());
-  if (const auto written = WriteTitleMetadata(c, ready, name, WantsProMode(c, ready)); written.state != rt::PackageActionState::kComplete)
+  if (const auto written = WriteTitleMetadata(c, ready, name, WantedTitleModes(c, ready)); written.state != rt::PackageActionState::kComplete)
     return written.message;
   if (!c.installer->TitleMetadataCurrent(ready)) {
     const auto refreshed = c.installer->RefreshTitle(ready);
@@ -7845,7 +7855,7 @@ std::string RuntimeHost::RunMaintenance(Composition& c, std::uint32_t app, Runti
       auto refused = RepublishSettings(c, *record, &published);
       if (!refused.empty()) return refused;
       // The next Play sees that the title has to change with FSR/XeSS upscaling, also when nothing was published.
-      if (!TitleProModeCurrent(c, *record)) PublishInstalls(c, record->install_id);
+      if (!TitleModesCurrent(c, *record)) PublishInstalls(c, record->install_id);
       *ok = true;
       return published ? "Settings applied." : "Settings are up to date.";
     }

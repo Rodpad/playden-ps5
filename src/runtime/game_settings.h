@@ -86,6 +86,10 @@ struct KitCapabilities {
   // the FSR/XeSS upscaling row. Counts only for a title that runs this kit's runtime.
   bool fsr_pssr = false;
   bool fsr_pssr_needs_update = false;
+  // The Vulkan driver shows a game in HDR10 (kKitDisplayHdr): the HDR rows. Counts only for a title that runs this kit's
+  // runtime.
+  bool display_hdr = false;
+  bool display_hdr_needs_update = false;
   bool game_root_unowned = false;  // games start from drives that record no file owners (exFAT)
   // The title's start check admits Playden's folders and files at any mode of its user's (#868). Counts only for a
   // title made from this kit: an older title shell still wants them owner-only.
@@ -1255,6 +1259,17 @@ bool UsesFsrPssr(const EffectiveSettings& settings);
 // ([debug] env): "all:2.5" for Fixed scaling, else a list like "p:3.0,q:1.7". Empty where the game's own stay.
 inline constexpr const char* kPssrScaleVariable = "PW_PSSR_SCALE";
 std::string PssrScaleValue(const EffectiveSettings& settings);
+// The runtime's Vulkan driver shows a game in HDR10 on a display that takes it, in a title whose own parameters say it
+// shows HDR (title_parameters.h): a game's own HDR as it is, and an SDR game converted. It reads what to do from
+// kHdrVariable; the row also has DXVK report an HDR display to the game (kDxvkHdrVariable).
+inline constexpr const char* kKitDisplayHdr = "display-hdr";
+inline constexpr const char* kHdrVariable = "MESA_VIDEOOUT_HDR";
+inline constexpr const char* kDxvkHdrVariable = "DXVK_HDR";
+// Whether the settings have the game shown in HDR, its own or Auto HDR's.
+bool UsesHdr(const EffectiveSettings& settings);
+// kHdrVariable's value: "game", or "auto:200:600" with the nits of SDR white and of the brightest highlights. Empty with
+// HDR off.
+std::string HdrValue(const EffectiveSettings& settings);
 const std::vector<std::string>& SettingsKitCapabilityNames();
 
 // Settings gates from a verified kit's capabilities. bottle_access: the adapter can edit the

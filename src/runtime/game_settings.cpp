@@ -227,6 +227,38 @@ std::vector<SettingDefinition> BuildCatalogue() {
                          {"3", "3×", "The game runs at a third of the TV's rate: 20 fps shows as 60."},
                          {"4", "4×", "The game runs at a quarter of the TV's rate: 15 fps shows as 60."}},
                         "off", 2));
+  // HDR10 output (kit capability display-hdr). The game's PS5 title has to say it shows HDR, so a change registers the title
+  // again (RuntimeHost::TitleModesCurrent).
+  {
+    auto hdr = Choice("hdr", "HDR",
+                      "Shows the game in HDR on an HDR TV, with HDR on in the PS5's settings.",
+                      "dxgi.enableHDR · AutoHDR", G::kDisplay,
+                      {{"off", "Off", ""},
+                       {"game", "Game's own", "For games with HDR; turn it on in the game too. Other games look as they did."},
+                       {"auto", "Auto HDR",
+                        "Raises the highlights of a game without HDR. A game with its own HDR turned on is left as it is. Going "
+                        "from Off, the next Play sets up the game's PS5 title again, which resets its play time on the PS5. "
+                        "Experimental."}},
+                      "off", 1, ApplyMode::kGameClosed);
+    hdr.since = "0.15.0";
+    list.push_back(std::move(hdr));
+    auto white = Choice("hdr_white", "Auto HDR: picture brightness",
+                        "How bright normal white is. The whole picture gets brighter or darker with it.", "Paper white",
+                        G::kDisplay,
+                        {{"100", "100 nits", "For a dark room."}, {"150", "150 nits", ""}, {"200", "200 nits", ""},
+                         {"250", "250 nits", ""}, {"300", "300 nits", "For a bright room."}},
+                        "200", 1);
+    white.since = "0.15.0";
+    list.push_back(std::move(white));
+    auto peak = Choice("hdr_peak", "Auto HDR: highlight brightness",
+                       "How bright the brightest highlights get. Choose less if white menus or subtitles glare.",
+                       "Peak brightness", G::kDisplay,
+                       {{"400", "400 nits", ""}, {"600", "600 nits", ""}, {"800", "800 nits", ""},
+                        {"1000", "1000 nits", ""}, {"1500", "1500 nits", "Only for a TV that gets this bright."}},
+                       "600", 1);
+    peak.since = "0.15.0";
+    list.push_back(std::move(peak));
+  }
   list.push_back(Choice("vsync", "VSync", "Waits for the TV before showing a frame. Stops tearing, adds some delay.",
                         "dxgi.syncInterval · d3d9.presentInterval", G::kDisplay,
                         {{"game", "Game default", "The game's own setting."},
@@ -842,6 +874,13 @@ std::string Unavailable(const SettingDefinition& definition, const std::string& 
     if (!display_graphics) return "Only with DXVK or OpenGL.";
     if (kit.display_framegen_needs_update) return kAppliesAfterKitUpdate;
     if (!kit.display_framegen) return "Needs a runtime kit with frame generation.";
+  }
+  if (id == "hdr" || id == "hdr_white" || id == "hdr_peak") {
+    if (!display_graphics) return "Only with DXVK or OpenGL.";
+    if (kit.display_hdr_needs_update) return kAppliesAfterKitUpdate;
+    if (!kit.display_hdr) return "Needs a runtime kit with HDR.";
+    const auto hdr = values.find("hdr");
+    if (id != "hdr" && (hdr == values.end() || hdr->second.value != "auto")) return "Only with HDR = Auto HDR.";
   }
   // A display-120hz runtime paces the frame limit itself on every Vulkan path (DXVK, vkd3d-proton, Zink).
   if (id == "frame_limit" && kit.display_120hz) {
@@ -1641,6 +1680,12 @@ static bool ProfileEnvironment(const EffectiveSettings& settings, bool denuvo, b
       !scales.empty() && settings.debug_env_lines && !EnvironmentSetsName(environment_entries, kPssrScaleVariable))
     environment_entries = std::string(kPssrScaleVariable) + "=" + scales +
                           (environment_entries.empty() ? std::string() : ";" + environment_entries);
+  // HDR: the driver's output, and DXVK telling the game that the display has HDR, unless Environment variables set them.
+  if (const auto hdr = HdrValue(settings); !hdr.empty() && settings.debug_env_lines)
+    for (const auto& [name, value] : {std::pair<const char*, std::string>{kDxvkHdrVariable, "1"}, {kHdrVariable, hdr}})
+      if (!EnvironmentSetsName(environment_entries, name))
+        environment_entries = std::string(name) + "=" + value +
+                              (environment_entries.empty() ? std::string() : ";" + environment_entries);
   const bool uses_usb = EnvironmentSetsName(environment_entries, "PW_USB_HID");
 
   if (!environment_entries.empty() && settings.debug_env_lines) {
@@ -2252,6 +2297,14 @@ std::string PssrScaleValue(const EffectiveSettings& settings) {
     if (const auto value = chosen(preset.id); !value.empty())
       list += (list.empty() ? "" : ",") + std::string(preset.key) + ":" + value;
   return list;
+}
+
+bool UsesHdr(const EffectiveSettings& settings) { return SetTo(settings, "hdr", "game") || SetTo(settings, "hdr", "auto"); }
+
+std::string HdrValue(const EffectiveSettings& settings) {
+  if (SetTo(settings, "hdr", "game")) return "game";
+  if (!SetTo(settings, "hdr", "auto")) return {};
+  return "auto:" + OptionalValue(settings, "hdr_white").value + ":" + OptionalValue(settings, "hdr_peak").value;
 }
 
 std::string ProfileDllOverrides(const GameRecipe& recipe, const EffectiveSettings& settings) {
@@ -5912,6 +5965,8 @@ KitCapabilities KitCapabilitiesFromManifest(const std::vector<std::string>& capa
   kit.profile_version_2 = has(kKitProfileVersion2);
   kit.input_rumble = has(kKitInputRumble);
   kit.display_framegen = has(kKitDisplayFramegen);
+  // The driver takes it from a variable, which Playden writes for a kit with Zink.
+  kit.display_hdr = has(kKitDisplayHdr) && has(kKitOpenGLZink);
   kit.display_fps_counter = has(kKitDisplayFpsCounter);
   kit.display_hud = has(kKitDisplayHud);
   kit.launcher_mode = has(kKitLauncherMode);
@@ -5979,6 +6034,10 @@ KitCapabilities KitForTitleRuntime(KitCapabilities kit, bool title_runtime_curre
   if (!title_runtime_current && kit.fsr_pssr) {
     kit.fsr_pssr = false;
     kit.fsr_pssr_needs_update = true;
+  }
+  if (!title_runtime_current && kit.display_hdr) {
+    kit.display_hdr = false;
+    kit.display_hdr_needs_update = true;
   }
   if (lacks({0, 12}) && kit.display_120hz) {
     kit.display_120hz = false;

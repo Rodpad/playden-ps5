@@ -44,6 +44,18 @@ int main() {
   }
   CHECK(!SetTitleVariableRefresh(nullptr, true));
 
+  // HDR is a bit of "attribute", which "attribute3" is not taken for.
+  std::string hdr = "{\n  \"attribute\": 5,\n  \"attribute3\": 64\n}\n";
+  CHECK(TitleShowsHdr(hdr) == false && SetTitleHdr(&hdr, true) && TitleShowsHdr(hdr) == true);
+  CHECK(hdr == "{\n  \"attribute\": 536870917,\n  \"attribute3\": 64\n}\n");
+  CHECK(SetTitleHdr(&hdr, true) && SetTitleHdr(&hdr, false) && hdr == "{\n  \"attribute\": 5,\n  \"attribute3\": 64\n}\n");
+  for (std::string refused : {std::string("{\"attribute3\": 64}"), std::string("{\"attribute\": \"0\"}"),
+                              std::string("{\"attribute\": 0, \"attribute\": 0}")}) {
+    const auto before = refused;
+    CHECK(!TitleShowsHdr(refused) && !SetTitleHdr(&refused, true) && refused == before);
+  }
+  CHECK(!SetTitleHdr(nullptr, true));
+
   // A PS5 Pro title: the bit, and the version of PSSR it asks for. Both, or PSSR's library refuses to start.
   std::string pro = "{\n  \"attribute3\": 262208,\n  \"titleId\": \"FAKE78010\"\n}\n";
   CHECK(!TitleHasProMode(pro));

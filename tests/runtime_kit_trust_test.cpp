@@ -48,6 +48,7 @@ int main(int argc, char** argv) {
   CHECK(std::count(config.known_capabilities.begin(), config.known_capabilities.end(), kKitAmdAgs) == 1);
   // The runtime's FidelityFX libraries that answer FSR with PSSR (FSR/XeSS upscaling row).
   CHECK(std::count(config.known_capabilities.begin(), config.known_capabilities.end(), kKitFsrPssr) == 1);
+  CHECK(std::count(config.known_capabilities.begin(), config.known_capabilities.end(), kKitDisplayHdr) == 1);
   // A kit whose Wine dispatches raw syscalls only when asked (DRM system calls row): otherwise the row never turns on.
   CHECK(std::count(config.known_capabilities.begin(), config.known_capabilities.end(), kKitSyscallDispatch) == 1);
   CHECK(std::count(config.known_capabilities.begin(), config.known_capabilities.end(), kKitUsbHid) == 1);

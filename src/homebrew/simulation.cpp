@@ -19996,6 +19996,11 @@ bool Simulation::game_settings_row_shown(const rt::SettingDefinition& definition
         rt::EffectiveSettings values;
         if (!EffectiveSettingsFor(game, &values) || !rt::UsesFsrPssr(values)) return false;
     }
+    // Auto HDR's brightness only for a game that uses it.
+    if (definition.id == "hdr_white" || definition.id == "hdr_peak") {
+        rt::EffectiveSettings values;
+        if (!EffectiveSettingsFor(game, &values) || values.values["hdr"].value != "auto") return false;
+    }
     // Epic sign-in only for an Epic game.
     if (definition.id == "epic_sign_in" && game.store != Store::kEpic) return false;
     // Ubisoft Connect only for a game with its loader, or one the player or a recipe already set it for.

@@ -1794,7 +1794,7 @@ void Controller::TickRuntime() {
         if (const auto* view = record_of(id); moved(view))
           pending.words = "Preparing the game on its new drive…";
         else if (needs_work(view)) {
-          pending.words = !view->title_current && !view->title_pro_mode_current ? "Setting up the game's PS5 title…"
+          pending.words = !view->title_current && !view->title_modes_current ? "Setting up the game's PS5 title…"
                           : !view->title_current ? "Updating runtime kit…"
                           : runtime::AdmissionNeedsRepair(view->admission) ? "Repairing game setup…"
                           : view->files_changed ? "Setting up the updated game…"
@@ -2072,7 +2072,7 @@ void Controller::TickRuntime() {
       if (const auto code = snapshot.play_refusal_codes.find(NumberIn(snapshot, id)); code != snapshot.play_refusal_codes.end()) {
         if (code->second == kPlayRefusalPublisherSignIn) model_.NotifyPublisherSignInNeeded(id);
         else if (code->second == kPlayRefusalPublisherUntested) model_.NotifyPublisherUntested(id);
-        else if (code->second == kPlayRefusalTitleProMode &&
+        else if (code->second == kPlayRefusalTitleModes &&
                  std::any_of(snapshot.installs.begin(), snapshot.installs.end(), [&](const auto& view) {
                    return view.game == id && view.state == runtime::PreparationState::kReady && !view.recovery_pending &&
                           !view.title_current;
@@ -2213,8 +2213,8 @@ void Controller::TickRuntime() {
     } else if (record && record->state == runtime::PreparationState::kReady && !record->recovery_pending &&
                !record->title_current) {
       game.status = "Runtime kit update available"; game.can_prepare = usable;
-      game.detail = !record->title_pro_mode_current
-          ? "Play sets up the game's PS5 title again first, for FSR/XeSS upscaling; the game and its saves stay as they are"
+      game.detail = !record->title_modes_current
+          ? "Play sets up the game's PS5 title again first, for its new settings; the game and its saves stay as they are"
           : "Play updates the runtime kit first; the game and its saves stay as they are";
     } else if (record && record->state == runtime::PreparationState::kReady && !record->recovery_pending &&
                runtime::AdmissionNeedsRepair(record->admission)) {
@@ -2336,7 +2336,7 @@ void Controller::TickRuntime() {
     if (play_queued_.count(id) || sync_before_play_.count(id)) game.play_detail.clear();
     // Nor one the title's registration answers: that runs by itself and says when the game can be played.
     if (const auto code = snapshot.play_refusal_codes.find(NumberIn(snapshot, id));
-        code != snapshot.play_refusal_codes.end() && code->second == kPlayRefusalTitleProMode && record &&
+        code != snapshot.play_refusal_codes.end() && code->second == kPlayRefusalTitleModes && record &&
         record->state == runtime::PreparationState::kReady && !record->recovery_pending)
       game.play_detail.clear();
     if (game.ready && cloud_busy_.count(id) && game.play_detail.empty()) game.play_detail = "Waiting for Cloud saves to finish.";
