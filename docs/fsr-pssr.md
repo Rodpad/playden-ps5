@@ -32,4 +32,8 @@ The runtime kit (capability `fsr-pssr`) has three parts of it, all in `tools/kit
   `sceKernelDlsym` doesn't look, so `pw_psml.prx` in the runtime imports them and the title tells the driver where they
   are. `native-tool.patch` lets the module builder (ps5-native-app-boilerplate) name that library.
 
+PSSR needs one of the two versions that the graphics library (`sceAgcInit`) keeps for a process, so the title and the
+driver both ask for version 8: with a third version PSSR's start fails with `0x8a6c0004`. It also refuses a frame unless
+the camera's near and far distances are above 0 and far is the larger (`0x8a81000d`); `pssr_map.c` puts FSR's in order.
+
 `make_kit.py` puts them into a released kit. The kit it makes from 0.52 is the one `dependencies.lock.json` names.

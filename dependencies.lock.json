@@ -250,8 +250,8 @@
     "kit_id": "playden-kit",
     "published": false,
     "status": "Kit 0.52 with PSSR for FSR (not a released kit; made from the released 0.52, manifest 8d23066e, by tools/kit-pssr/make_kit.py, see pssr below), installed as playden-kit. Kit 0.51 with Wine and the any-title shell of prospero-win 147b252 (Wine 1078 and 1079, thread_scheduling for DEATHLOOP), RADV from PS5_Mesa ee4ab404 (unlocked presenting for DEATHLOOP), and the root helper built by ps5-payload-sdk master dfcd88c5 with the lazy IOMMU search, so it starts faster. Zink from PS5_Mesa 542a959c and DXVK v2.6.2-fence-fix.2 are unchanged. Denuvo games still need kstuff-ng's Syscall User Dispatch (kekcall 8) and DRM system calls on. Bottles need no Recreate.",
-    "manifest_sha256": "1f3e4d2795fd3ed6bb8275aa6ec2620c5eb87b10a552de9a7cbbf3092c791a2f",
-    "files_sha256": "6ca0784a240ec9fda1e3f923d44e47a20c0e4e1c5bc89cb7a87d7fd85d5bedce",
+    "manifest_sha256": "e222a0aa8eba805b23a33adf50d3201703476a7a026331a33962ac3250a24134",
+    "files_sha256": "7e71443d829d6feab52ac790ffb9c2e699032e4aa58d8a65b7a79b1a6adcaaed",
     "console_root": "/data/playden/kits/playden-kit",
     "firmware": [
       "13.60"

@@ -2,7 +2,9 @@
 // tools/kit-pssr/fsr/pssr_map.c: FSR's quality modes, jitter and frame numbers, and what PSSR gets for them.
 #include "pssr_map.h"
 
+#include <cfloat>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 
@@ -84,6 +86,20 @@ int main() {
   // The game's exposure is used when it gives one.
   frame.exposure = Picture(1, 1);
   CHECK(pssr_map_frame(&context, &frame, &before, &out) && !out.auto_exposure);
+
+  // PSSR takes two distances above 0, the far one larger. A game with its depth reversed gives them swapped, one
+  // without a far plane gives a huge one, and one that gives none still gets a sound pair.
+  const auto planes = [&](float near_plane, float far_plane, float expected_near, float expected_far) {
+    auto copy = frame;
+    copy.near_plane = near_plane;
+    copy.far_plane = far_plane;
+    CHECK(pssr_map_frame(&context, &copy, &before, &out));
+    return out.near_plane == expected_near && std::fabs(out.far_plane / expected_far - 1) < 1e-5f;
+  };
+  CHECK(planes(0.5f, 2000, 0.5f, 2000) && planes(2000, 0.5f, 0.5f, 2000));
+  CHECK(planes(FLT_MAX, 10, 10, 1e7f) && planes(10, INFINITY, 10, 1e7f));
+  CHECK(planes(0, 0, 0.1f, 1000) && planes(0, 1, 0.1f, 1000) && planes(-1, 5, 0.1f, 1000));
+  CHECK(planes(NAN, 5, 0.1f, 1000) && planes(3, 3, 0.1f, 1000) && planes(FLT_MAX, INFINITY, 0.1f, 1000));
 
   // Frames for the game's own FSR: its debug view, a missing picture, a size FSR refuses, a broken exposure.
   const auto refused = [&](auto change) {

@@ -22,7 +22,7 @@
  * recorded. This header is also compiled for Windows: fixed layout, no
  * Vulkan types. */
 #define RADV_PS5_PSSR_MAGIC   0x5253535059414c50ull /* "PLAYPSSR" */
-#define RADV_PS5_PSSR_VERSION 1u
+#define RADV_PS5_PSSR_VERSION 2u
 
 enum radv_ps5_pssr_op {
    /* Whether PSSR can run here: loads and starts the system library. */
@@ -85,12 +85,15 @@ struct radv_ps5_pssr_call {
    float motion_offset[2];
    float pre_exposure;
    uint32_t flags;
+   /* The camera's near and far distances. The library refuses a frame unless
+    * both are above 0 and far is the larger, whichever way the depth runs. */
+   float near_plane, far_plane;
 };
 
 #if defined(__cplusplus)
-static_assert(sizeof(struct radv_ps5_pssr_call) == 160, "one layout on both sides of Wine");
+static_assert(sizeof(struct radv_ps5_pssr_call) == 168, "one layout on both sides of Wine");
 #else
-_Static_assert(sizeof(struct radv_ps5_pssr_call) == 160, "one layout on both sides of Wine");
+_Static_assert(sizeof(struct radv_ps5_pssr_call) == 168, "one layout on both sides of Wine");
 #endif
 
 #endif /* RADV_PS5_PSSR_H */

@@ -1,7 +1,7 @@
 From fb0bf5c65098059a0e7cc9bd75d8b83973239a7d Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 12:29:00 +0000
-Subject: [PATCH 1/2] Load PSSR's library for a title in PS5 Pro mode, and hand
+Subject: [PATCH 1/3] Load PSSR's library for a title in PS5 Pro mode, and hand
  games its call
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
@@ -256,7 +256,7 @@ index f803e13..b5fc822 100644
 From 4cbfa488e6cdbac2ef766b7e42f1f7f6c7565597 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 13:31:40 +0000
-Subject: [PATCH 2/2] Import PSSR's functions for the graphics driver
+Subject: [PATCH 2/3] Import PSSR's functions for the graphics driver
 
 sceKernelDlsym finds only what a module exports from the library named like it
 (0x80020003 for scePsmlMfsr2Init on 14.23); these are in libScePsml_mfsr2.
@@ -548,6 +548,50 @@ index 0000000..00cbafa
 +    default: return NULL;
 +    }
 +}
+-- 
+2.43.0
+
+
+From 349e778f8002e379dda5f8cfd2ff04a7dfca4661 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 14:50:23 +0000
+Subject: [PATCH 3/3] Start AGC with the Vulkan driver's version
+
+The library keeps two versions a process: with the title's own there was no room
+for PSSR's (0x8a6c0004).
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_013tqVSKvhR9YZQRiWEypk9K
+---
+ native/pw_agc_ps5.c | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/native/pw_agc_ps5.c b/native/pw_agc_ps5.c
+index 574a43a..b2171cf 100644
+--- a/native/pw_agc_ps5.c
++++ b/native/pw_agc_ps5.c
+@@ -34,7 +34,7 @@ extern int sceKernelAllocateMainDirectMemory(size_t,size_t,int,int64_t *);
+ extern int sceKernelBatchMap(void *,int,int *);
+ extern int sceKernelMunmap(void *,size_t);
+ extern int sceKernelReleaseDirectMemory(int64_t,size_t);
+-extern int32_t sceAgcInit(void *,uint32_t);
++extern int32_t sceAgcInit(uint32_t);
+ extern uint32_t *sceAgcDcbDmaData(void *,uint32_t,uint32_t,uint32_t,uint64_t,
+                                   uint32_t,uint32_t,uint64_t,uint32_t,uint32_t,
+                                   uint32_t,uint32_t);
+@@ -74,8 +74,10 @@ int pw_agc_ps5_open(PwAgcPs5 *agc)
+ {
+     if(!agc)return PW_ERR_PRECONDITION;memset(agc,0,sizeof(*agc));agc->physical=-1;
+     int result=sceSysmoduleLoadModuleInternal(AGC_MODULE);if(result)return PW_ERR_STATE;
+-    agc->module_loaded=1;uint64_t state=0;
+-    if(sceAgcInit(&state,sizeof(state)))goto state_failed;
++    agc->module_loaded=1;
++    /* The version the Vulkan driver asks for. The library has room for two in a
++     * process, and libScePsml (PSSR) needs one of them. */
++    if(sceAgcInit(8u))goto state_failed;
+     if(sceKernelReserveVirtualRange(&agc->command,COMMAND_BYTES,0,COMMAND_ALIGNMENT) ||
+        !agc->command)goto vm_failed;
+     agc->reserved=1;
 -- 
 2.43.0
 

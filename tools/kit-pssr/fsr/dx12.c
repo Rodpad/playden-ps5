@@ -504,6 +504,8 @@ bool pssr_device_dispatch(PssrDevice *device, const ffxDispatchUpscale *dispatch
     call.motion_offset[i] = frame->motion_offset[i];
   }
   call.pre_exposure = frame->pre_exposure;
+  call.near_plane = frame->near_plane;
+  call.far_plane = frame->far_plane;
   /* A context that has not seen the last frame has no history of it. */
   const bool reset = frame->reset || context->last_used + 1 != device->frame;
   call.flags = (frame->reverse_depth ? RADV_PS5_PSSR_REVERSE_DEPTH : 0) |

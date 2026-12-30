@@ -20,6 +20,8 @@ typedef struct PssrFrame {
   float motion_scale[2];
   float motion_offset[2];
   float pre_exposure;
+  /* The camera's, 0 < near < far. */
+  float near_plane, far_plane;
   bool reverse_depth, auto_exposure, reset;
   /* The motion vectors are the size of the output: they are scaled down to the rendered size first, where PSSR reads
    * them, and motion_scale already counts for that. */

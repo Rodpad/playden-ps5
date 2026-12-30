@@ -48,6 +48,18 @@ bool pssr_jitter_offset(int32_t index, int32_t count, float *x, float *y) {
   return true;
 }
 
+/* A game that turns its depth around gives FSR the two distances swapped, and one without a far plane gives FLT_MAX
+ * or infinity for it. PSSR refuses a frame without two sound distances; a game that gives none gets common ones. */
+static void map_planes(float a, float b, float *near_plane, float *far_plane) {
+  *near_plane = 0.1f;
+  *far_plane = 1000.0f;
+  if (isnan(a) || isnan(b)) return;
+  const float low = fminf(a, b), high = fmaxf(a, b);
+  if (!(low > 0.0f) || !(high > low) || low > 1e30f) return;
+  *near_plane = low;
+  *far_plane = fminf(high, low * 1e6f);
+}
+
 bool pssr_map_frame(const ffxCreateUpscale *context, const ffxDispatchUpscale *dispatch, const ffxPoint *previous_jitter,
                     PssrFrame *out) {
   memset(out, 0, sizeof(*out));
@@ -83,6 +95,7 @@ bool pssr_map_frame(const ffxCreateUpscale *context, const ffxDispatchUpscale *d
   /* FSR reads 0 as 1. */
   out->pre_exposure = dispatch->pre_exposure != 0.0f ? dispatch->pre_exposure : 1.0f;
   if (!(out->pre_exposure > 0.0f) || !isfinite(out->pre_exposure)) return false;
+  map_planes(dispatch->near_plane, dispatch->far_plane, &out->near_plane, &out->far_plane);
   out->reverse_depth = (context->flags & FFX_UPSCALE_DEPTH_INVERTED) != 0;
   out->auto_exposure = (context->flags & FFX_UPSCALE_AUTO_EXPOSURE) != 0 || !dispatch->exposure.resource;
   out->reset = dispatch->reset;
