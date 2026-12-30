@@ -40,6 +40,8 @@ private Windows environment and its own tile on the PS5 Home screen.
   game downloads go through it instead of the PS5's 1 Gb port (Settings › Downloads › **USB ethernet adapter**, on by
   default). See
   [USB ethernet adapter](docs/usb-ethernet.md).
+- **A Playden for each PS5 user.** Every PS5 user has their own sign-ins, settings and saves, and everybody shares the
+  installed games. Switching users opens Playden as theirs. See [PS5 users](docs/ps5-users.md).
 - **Storage at a glance.** Settings › Downloads shows how much space is used, and Settings › Games › Manage installed
   games lists installed games by size or last played. Select several games and uninstall them together; saves are kept unless you choose otherwise.
 - **Each game is its own PS5 app.** It gets a tile on the Home screen, so you can start it without Playden.

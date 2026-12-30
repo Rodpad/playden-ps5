@@ -85,7 +85,11 @@ class UsbEthernet {
   std::optional<Clock::time_point> launched_, last_step_, starting_since_, settle_until_;
 };
 
-// The real `ask`: 127.0.0.1, with a short limit on each step.
+// One request line to a payload of Playden's on 127.0.0.1, with a short limit on each step: its answer, or nullopt when
+// nothing listens.
+std::optional<std::string> AskLocalPayload(std::uint16_t port, const std::string& request);
+
+// The real `ask`.
 std::optional<std::string> AskUsbEthernetDaemon(const std::string& request);
 
 }  // namespace playden::ps5

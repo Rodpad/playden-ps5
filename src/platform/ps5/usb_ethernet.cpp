@@ -201,6 +201,10 @@ void UsbEthernet::Step(Clock::time_point now) {
 }
 
 std::optional<std::string> AskUsbEthernetDaemon(const std::string& request) {
+  return AskLocalPayload(USBNET_CONTROL_PORT, request);
+}
+
+std::optional<std::string> AskLocalPayload(std::uint16_t port, const std::string& request) {
   const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
   if (fd < 0) return std::nullopt;
   const struct timeval limit{2, 0};
@@ -208,7 +212,7 @@ std::optional<std::string> AskUsbEthernetDaemon(const std::string& request) {
   ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
   struct sockaddr_in address {};
   address.sin_family = AF_INET;
-  address.sin_port = htons(USBNET_CONTROL_PORT);
+  address.sin_port = htons(port);
   address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   const std::string line = request + "\n";
   if (::connect(fd, reinterpret_cast<const struct sockaddr*>(&address), sizeof address) != 0 ||

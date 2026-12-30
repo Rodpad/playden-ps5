@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Each PS5 user has their own Playden, nobody opens somebody else's by accident, and a game's Home tile started by another
+// PS5 user goes through Playden.
+#include "home-guard/guard.h"
+#include "platform/ps5/home_guard.h"
+#include "runtime/ps5_users.h"
+
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+using namespace playden::runtime;
+namespace fs = std::filesystem;
+using Status = Ps5UserData::Status;
+
+#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #x); std::exit(1); } } while (0)
+
+namespace {
+
+constexpr Ps5UserId kLuke = 0x10a3b2c1, kWife = 0x1f000002, kGuest = 0x00000003;
+
+struct Folder {
+  fs::path root;
+  Folder() : root(fs::temp_directory_path() / ("playden-ps5-users-" + std::to_string(::getpid()) + "-" + std::to_string(++count))) {
+    fs::create_directories(root);
+  }
+  ~Folder() { fs::remove_all(root); }
+  void Write(const std::string& name, const std::string& text) const {
+    fs::create_directories((root / name).parent_path());
+    std::ofstream(root / name) << text;
+  }
+  static int count;
+};
+int Folder::count = 0;
+
+void FreshInstallBelongsToWhoOpensItFirst() {
+  Folder shared;
+  auto luke = FindPs5UserData(shared.root, kLuke);
+  CHECK(luke.status == Status::kReady && luke.first && luke.root == shared.root);
+  CHECK(FirstPs5User(shared.root) == kLuke);
+  const auto wife = FindPs5UserData(shared.root, kWife);
+  CHECK(wife.status == Status::kReady && !wife.first && wife.root == shared.root / "ps5-users/1f000002");
+  struct stat info {};
+  CHECK(::stat(wife.root.c_str(), &info) == 0 && (info.st_mode & 0777) == 0777);
+  luke = FindPs5UserData(shared.root, kLuke);
+  CHECK(luke.root == shared.root);
+}
+
+void ExistingSetupIsAskedAbout() {
+  for (const char* file : {"session.v1", "saved-sessions.v1", "preferences.conf", "gog/session", "epic/session"}) {
+    Folder shared;
+    shared.Write(file, "x");
+    CHECK(FindPs5UserData(shared.root, kWife).status == Status::kAsk);
+    CHECK(FirstPs5User(shared.root) == kNoPs5User);
+  }
+  Folder shared;
+  shared.Write("session.v1", "luke");
+  // Not the wife's: they start fresh, and the setup still waits for its owner.
+  auto wife = AnswerPs5User(shared.root, kWife, false);
+  CHECK(wife.status == Status::kReady && !wife.first && !fs::exists(wife.root / "session.v1"));
+  // Nobody signed in there yet, so a slip can be put right; after a sign-in nobody asks again.
+  CHECK(FindPs5UserData(shared.root, kWife).status == Status::kAsk);
+  shared.Write("ps5-users/1f000002/session.v1", "wife");
+  CHECK(FindPs5UserData(shared.root, kWife).root == wife.root);
+  CHECK(FindPs5UserData(shared.root, kLuke).status == Status::kAsk);
+  const auto luke = AnswerPs5User(shared.root, kLuke, true);
+  CHECK(luke.status == Status::kReady && luke.first && luke.root == shared.root);
+  CHECK(FindPs5UserData(shared.root, kLuke).root == shared.root);
+  CHECK(FindPs5UserData(shared.root, kWife).root == wife.root);
+  CHECK(FindPs5UserData(shared.root, kGuest).root == shared.root / "ps5-users/00000003");
+}
+
+void NobodyGetsAnothersOnFailure() {
+  Folder shared;
+  CHECK(FindPs5UserData(shared.root, kNoPs5User).status == Status::kFailed);
+  CHECK(FindPs5UserData(shared.root, kUnclaimedPs5User).status == Status::kFailed);
+  CHECK(!fs::exists(shared.root / "ps5-owner.v1"));
+  // A damaged owner file: asked, not claimed.
+  shared.Write("ps5-owner.v1", "?");
+  CHECK(FindPs5UserData(shared.root, kLuke).status == Status::kAsk);
+  CHECK(AnswerPs5User(shared.root, kLuke, true).first);
+  // Something in the way of the folder: refused rather than opening Luke's.
+  shared.Write("ps5-users", "a file");
+  const auto wife = FindPs5UserData(shared.root, kWife);
+  CHECK(wife.status == Status::kFailed && !wife.message.empty() && wife.root.empty());
+}
+
+void SaveSlots() {
+  Folder shared;
+  CHECK(Ps5UserSaveSlot(shared.root, kLuke) == "ps5-10a3b2c1");
+  AnswerPs5User(shared.root, kLuke, true);
+  CHECK(Ps5UserSaveSlot(shared.root, kLuke) == "ps5-first");
+  CHECK(Ps5UserSaveSlot(shared.root, kWife) == "ps5-1f000002");
+}
+
+void TitleUsers() {
+  Folder state;
+  CHECK(!ReadTitleUser(state.root, "FAKE78001"));
+  const std::string key(64, 'a');
+  CHECK(WriteTitleUser(state.root, "FAKE78001", {kLuke, key}));
+  CHECK((*ReadTitleUser(state.root, "FAKE78001") == TitleUser{kLuke, key}));
+  CHECK(WriteTitleUser(state.root, "FAKE78001", {kUnclaimedPs5User, ""}));
+  CHECK((*ReadTitleUser(state.root, "FAKE78001") == TitleUser{kUnclaimedPs5User, ""}));
+  CHECK(!WriteTitleUser(state.root, "../FAKE78001", {kLuke, ""}));
+  CHECK(!WriteTitleUser(state.root, "FAKE77031", {kLuke, ""}));
+  CHECK(!WriteTitleUser(state.root, "FAKE78001", {kNoPs5User, ""}));
+  RemoveTitleUser(state.root, "FAKE78001");
+  CHECK(!ReadTitleUser(state.root, "FAKE78001"));
+  // The guard reads what Playden writes, where it writes it.
+  CHECK(std::string(GUARD_USERS_DIR) == std::string(GUARD_STATE_DIR) + "/title-users");
+  CHECK(WriteTitleUser(state.root, "FAKE78002", {kWife, key}));
+  std::ifstream file(state.root / "title-users/FAKE78002");
+  std::string text((std::istreambuf_iterator<char>(file)), {});
+  CHECK(guard_title_user(text.c_str()) == kWife);
+  CHECK(guard_title_user("1f00000 ") == GUARD_NO_USER);
+  CHECK(guard_title_user("1f0000021") == GUARD_NO_USER);
+}
+
+void HomeStarts() {
+  Folder state;
+  CHECK(std::string(GUARD_REQUEST_PATH) == std::string(GUARD_STATE_DIR) + "/home-start");
+  CHECK(!TakeHomeStart(state.root, kLuke, 1000));
+  state.Write("home-start", "FAKE78001 10a3b2c1 1000\n");
+  CHECK(TakeHomeStart(state.root, kLuke, 1010) == "FAKE78001");
+  CHECK(!TakeHomeStart(state.root, kLuke, 1010));  // once
+  state.Write("home-start", "FAKE78001 10a3b2c1 1000\n");
+  CHECK(!TakeHomeStart(state.root, kWife, 1010));  // the PS5 user changed on the way
+  CHECK(!fs::exists(state.root / "home-start"));
+  state.Write("home-start", "FAKE78001 10a3b2c1 1000\n");
+  CHECK(!TakeHomeStart(state.root, kLuke, 2000));  // old
+  state.Write("home-start", "FAKE77031 10a3b2c1 1000\n");
+  CHECK(!TakeHomeStart(state.root, kLuke, 1010));  // not a game
+}
+
+void GuardDecisions() {
+  guard_state state{};
+  CHECK(!guard_new_app(&state, 7));  // already running when the guard started
+  CHECK(!guard_new_app(&state, 7));
+  CHECK(!guard_new_app(&state, 0));
+  CHECK(guard_new_app(&state, 8));
+  CHECK(!guard_new_app(&state, 8));
+  CHECK(!guard_redirect(&state, "FAKE78001", kLuke, kLuke, 0));
+  CHECK(!guard_redirect(&state, "FAKE78001", GUARD_NO_USER, kLuke, 0));  // no file: starts as it is
+  CHECK(!guard_redirect(&state, "FAKE78001", kLuke, GUARD_NO_USER, 0));  // nobody known in front
+  CHECK(!guard_redirect(&state, "PPSA01234", kLuke, kWife, 0));
+  CHECK(!guard_redirect(&state, "FAKE77031", kLuke, kWife, 0));
+  CHECK(guard_redirect(&state, "FAKE78001", kLuke, kWife, 1000));
+  CHECK(!guard_redirect(&state, "FAKE78001", kLuke, kWife, 20000));  // never in a loop
+  CHECK(guard_redirect(&state, "FAKE78002", kLuke, kWife, 20000));
+  CHECK(guard_redirect(&state, "FAKE78002", GUARD_NOBODY, kLuke, 60000));
+}
+
+void GuardKeptRunning() {
+  using playden::ps5::EnsureHomeGuard;
+  std::vector<std::string> asked;
+  std::string running;
+  int launches = 0;
+  bool loader = true;
+  playden::ps5::HomeGuardConfig config;
+  config.ask = [&](const std::string& request) -> std::optional<std::string> {
+    if (running.empty()) return std::nullopt;
+    asked.push_back(request);
+    const auto answer = running;
+    if (request == "quit") running.clear();
+    return answer;
+  };
+  const std::string current = "home-guard=" + std::to_string(GUARD_VERSION) + "\n";
+  config.launch = [&](std::string* error) {
+    if (!loader) { *error = "no loader"; return false; }
+    ++launches;
+    running = current;
+    return true;
+  };
+  CHECK(EnsureHomeGuard(config) && launches == 1);
+  CHECK(EnsureHomeGuard(config) && launches == 1);
+  running = "home-guard=0\n";
+  asked.clear();
+  CHECK(EnsureHomeGuard(config) && launches == 2);
+  CHECK((asked == std::vector<std::string>{"status", "quit"}));
+  running.clear();
+  loader = false;
+  CHECK(!EnsureHomeGuard(config));
+}
+
+}  // namespace
+
+int main() {
+  FreshInstallBelongsToWhoOpensItFirst();
+  ExistingSetupIsAskedAbout();
+  NobodyGetsAnothersOnFailure();
+  SaveSlots();
+  TitleUsers();
+  HomeStarts();
+  GuardDecisions();
+  GuardKeptRunning();
+  std::puts("ps5_users: ok");
+  return 0;
+}

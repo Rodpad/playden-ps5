@@ -17,6 +17,8 @@
 #include "platform/ps5/title_registry.h"
 #include "platform/ps5/title_remover.h"
 #include "platform/ps5/usb_ethernet.h"
+#include "platform/ps5/home_guard.h"
+#include "runtime/ps5_users.h"
 #include "steam/backend/download_route.h"
 #include "platform/ps5/title_runtime.h"
 #include "platform/ps5/native_startup.h"
@@ -94,6 +96,7 @@
 #include <optional>
 #include <strings.h>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 
 extern "C" void playden_release_splash(void);
@@ -137,6 +140,8 @@ int sceKernelDlsym(int32_t handle, const char* name, void** address);
 int sceUserServiceGetForegroundUser(uint32_t* user_id);
 int sceUserServiceGetInitialUser(int* user_id);
 int sceUserServiceInitialize(const void* parameters);
+int sceUserServiceGetUserName(int user_id, char* name, size_t size);
+int sceSystemServiceGetStatus(void* status);
 }
 
 namespace {
@@ -260,6 +265,82 @@ void show_root_access_missing(hui::ps5::Display& display, const playden::ps5::Na
         pad.tick(1.0F / 60.0F);
     }
 }
+#if !PLAYDEN_UI_SIMULATION
+// The PS5 user at the console; kNoPs5User when the system doesn't say.
+playden::runtime::Ps5UserId foreground_ps5_user() {
+    uint32_t user = 0;
+    return sceUserServiceGetForegroundUser(&user) == 0 && user != 0xffffffffu ? user : playden::runtime::kNoPs5User;
+}
+
+std::string ps5_user_name(playden::runtime::Ps5UserId user) {
+    char name[64] = {};
+    if (user == playden::runtime::kNoPs5User || sceUserServiceGetUserName(static_cast<int>(user), name, sizeof name - 1) != 0)
+        return {};
+    return name;
+}
+
+// Playden is what the screen shows: no game or Home in front of it, and no system menu over it.
+bool playden_in_front() {
+    struct { int32_t events; uint8_t overlaid; uint8_t background; uint8_t rest[128]; } status = {};
+    return sceSystemServiceGetStatus(&status) == 0 && !status.overlaid && !status.background;
+}
+
+// The Playden set up before PS5 users had their own: whose is it? Nothing else runs yet. Nothing when the player quit.
+std::optional<bool> ask_ps5_owner(hui::ps5::Display& display, const std::string& assets_root, const std::string& steam_account,
+                                  const std::string& ps5_user) {
+    playden::homebrew::Simulation simulation({}, {}, playden::homebrew::ModelMode::Live);
+    simulation.AskPs5Owner(steam_account, ps5_user);
+    playden::homebrew::Render renderer(assets_root);
+    hui::ps5::Pad pad;
+    pad.open();
+    hui::InputTracker tracker;
+    std::array<hui::PadSample, 64> samples{};
+    bool presented = false;
+    while (!simulation.state().quit_requested) {
+        const auto count = pad.read(samples);
+        dispatch(simulation, tracker.update(std::span<const hui::PadSample>(samples.data(), count),
+                                            hui::sys::monotonic_us()));
+        if (const auto answer = simulation.TakePs5OwnerAnswer()) return answer;
+        renderer.draw(simulation, display.width(), display.height(), 1.0F / 60.0F);
+        if (!display.swap()) break;
+        if (!presented) {
+            hui::sys::hide_splash_screen();
+            presented = true;
+        }
+        pad.tick(1.0F / 60.0F);
+    }
+    return std::nullopt;
+}
+
+// The relaunch payload waits until Playden has gone, then opens it again for the PS5 user at the console.
+bool send_relaunch_payload(const std::string& app_root, std::string* error) {
+    std::string elf;
+    if (FILE* file = std::fopen((app_root + "/self-update-relaunch.elf").c_str(), "rb")) {
+        char buffer[4096];
+        std::size_t n;
+        while ((n = std::fread(buffer, 1, sizeof buffer, file)) > 0) elf.append(buffer, n);
+        std::fclose(file);
+    }
+    if (elf.empty()) {
+        *error = "missing";
+        return false;
+    }
+    // As UpdateService::PrepareWorkRoot makes it, when no update has yet.
+    if (access("/data/playden/self-update", W_OK) != 0)
+        (void)playden::ps5::WithRoot([] {
+            mkdir("/data/playden/self-update", 0777);
+            return chmod("/data/playden/self-update", 0777) == 0;
+        });
+    FILE* title = std::fopen("/data/playden/self-update/relaunch-title", "w");
+    const bool requested = title && std::fputs(PLAYDEN_PS5_TITLE_ID "\n", title) >= 0;
+    if (title) std::fclose(title);
+    if (!requested) {
+        *error = "its request can't be written";
+        return false;
+    }
+    return playden::ps5::SendToPayloadLoader(elf, error);
+}
+#endif
 // Startup finished an Uninstall Playden that had stopped (NativeAccessResult::playden_removed): only its screen shows.
 void show_playden_removed(hui::ps5::Display& display, const playden::ps5::NativeAccessResult& access) {
     hui::sys::log("Playden removal finished at startup complete=%d", access.playden_removal_complete ? 1 : 0);
@@ -318,7 +399,59 @@ int main() {
     title_root = paths.title_root;
     // After the grant, user data, logs and games live outside the app folder (0.6 layout).
     log_root = playden::ps5::EffectiveLogRoot(paths);
-    const std::string user_root = playden::ps5::EffectiveUserRoot(paths);
+    // Every PS5 user has their own sign-ins and preferences (user_root). Game settings and the recipes games use are
+    // shared, like the games (shared_root).
+    const std::string shared_root = playden::ps5::EffectiveUserRoot(paths);
+    std::string user_root = shared_root;
+    playden::runtime::Ps5UserId ps5_user = playden::runtime::kNoPs5User;
+#if !PLAYDEN_UI_SIMULATION
+    {
+        namespace rt = playden::runtime;
+        ps5_user = foreground_ps5_user();
+        if (int initial = 0; ps5_user == rt::kNoPs5User && sceUserServiceGetInitialUser(&initial) == 0 && initial != -1)
+            ps5_user = static_cast<rt::Ps5UserId>(initial);
+        rt::Ps5UserData data;
+        if (ps5_user == rt::kNoPs5User && rt::FirstPs5User(shared_root) == rt::kNoPs5User) {
+            // Nobody told apart yet, and the system can't say who this is: as before.
+            data.status = rt::Ps5UserData::Status::kReady;
+            data.root = shared_root;
+        } else {
+            data = rt::FindPs5UserData(shared_root, ps5_user);
+        }
+        if (data.status == rt::Ps5UserData::Status::kAsk) {
+            std::string account;
+            if (auto loaded = playden::LocalSessionRepository(shared_root).Load(); loaded.ok() && loaded.value()) {
+                account = loaded.value()->account_name;
+                playden::steam::ZeroizeSecret(loaded.value()->refresh_token);
+                playden::steam::ZeroizeSecret(loaded.value()->access_token);
+            }
+            const auto answer = ask_ps5_owner(display, paths.assets_root, account, ps5_user_name(ps5_user));
+            // The answer counts for who gave it.
+            const auto now_user = foreground_ps5_user();
+            if (!answer || (now_user != rt::kNoPs5User && now_user != ps5_user)) {
+                playden::app::AppendLogLine(log_root, "launch.log", "ps5 user: no answer about the first Playden");
+                display.close();
+                hui::sys::quit();
+                return 0;
+            }
+            playden::app::AppendLogLine(log_root, "launch.log", std::string("ps5 user: the first Playden is ") +
+                                                                    (*answer ? "theirs" : "not theirs"));
+            data = rt::AnswerPs5User(shared_root, ps5_user, *answer);
+        }
+        if (data.status != rt::Ps5UserData::Status::kReady) {
+            // Never somebody else's in its place.
+            native_access.granted = true;
+            native_access.error = data.message;
+            show_root_access_missing(display, native_access);
+            display.close();
+            hui::sys::quit();
+            return 0;
+        }
+        user_root = data.root.string();
+        playden::app::AppendLogLine(log_root, "launch.log", std::string("ps5 user data ") + (data.first ? "first" : "own") +
+                                                                " known=" + (ps5_user != rt::kNoPs5User ? "1" : "0"));
+    }
+#endif
     // Experimental features: one name per line in /data/playden/features.txt (open to FTP and the file manager;
     // user/ is not), read once before any game settings are evaluated. Nightlies and local dev builds
     // (PLAYDEN_DEV_BUILD) have nightly updates and the Epic store on.
@@ -327,7 +460,7 @@ int main() {
 #if !PLAYDEN_UI_SIMULATION
     {
         std::vector<std::string> unknown;
-        const auto& features_root = paths.runtime_data_root.empty() ? user_root : paths.runtime_data_root;
+        const auto& features_root = paths.runtime_data_root.empty() ? shared_root : paths.runtime_data_root;
         features = playden::app::ReadExperimentalFeatures(
             features_root + "/" + playden::app::kExperimentalFeaturesFileName, features, &unknown);
         if (features.online_steam) playden::app::AppendLogLine(log_root, "launch.log", "experimental feature online-steam on");
@@ -376,7 +509,7 @@ int main() {
         }
 #if !PLAYDEN_UI_SIMULATION
         std::string settings_reason;
-        const auto settings_file = playden::runtime::PrepareGameSettingsStorage(user_root, &settings_reason);
+        const auto settings_file = playden::runtime::PrepareGameSettingsStorage(shared_root, &settings_reason);
         if (!settings_file)
             playden::app::AppendLogLine(log_root, "launch.log",
                 "private game settings unavailable: " + settings_reason);
@@ -578,6 +711,10 @@ int main() {
             playden::app::AppendLogLine(log_root, "cloud.log", line);
         }, playden::steam::cloud::AccountKey);
         cloud.SetAccountSaves(&account_saves, playden::steam::cloud::AccountKey);
+        // Games of the other stores: each PS5 user's saves.
+        playden::runtime::AccountSaves ps5_user_saves({}, [](const std::string& line) {
+            playden::app::AppendLogLine(log_root, "runtime.log", line);
+        });
         simulation.SetLogDirectory(log_root);
         // Playden's own update: it looks for a newer release on GitHub at startup, stages it on
         // request, and swaps the app (and kit) when Playden quits for it. Start() runs before the
@@ -693,7 +830,7 @@ int main() {
         // Community recipes, kept by content in the user data (community/recipe_store.h). The runtime
         // reads the objects games use through a second store on the same folder; the service that
         // fetches them starts once the runtime is up (after the root grant and the settings storage).
-        const std::string community_root = user_root + "/community-recipes";
+        const std::string community_root = shared_root + "/community-recipes";
         auto community_objects = std::make_shared<playden::community::RecipeStore>(community_root);
         auto community_keep = std::make_shared<playden::homebrew::CommunityKeepSet>();
         // The runtime worker's own view of the session, for games set to Steam features = Online.
@@ -729,6 +866,12 @@ int main() {
             config.cloud_saves_root = "/data/playden-games/.playden-saves";
             config.account_saves = &account_saves;
             config.account_key = playden::steam::cloud::AccountKey;
+            if (ps5_user != rt::kNoPs5User) {
+                config.ps5_user = ps5_user;
+                config.first_ps5_user = rt::FirstPs5User(shared_root);
+                config.ps5_user_saves = &ps5_user_saves;
+                config.ps5_save_slot = rt::Ps5UserSaveSlot(shared_root, ps5_user);
+            }
             config.play_history_root = user_root;  // play-history.v1 beside the library files (#446)
             config.as_root = [](const std::function<bool()>& work) { return playden::ps5::WithRoot(work); };
             config.writable_folders = {"/data/homebrew", "/data/playden", "/data/playden-games", "/data/playden/user",
@@ -1267,7 +1410,7 @@ int main() {
             {
                 std::string endpoints_line;
                 community_config.endpoints = playden::community::LoadEndpoints(
-                    user_root + "/" + playden::community::kDevEndpointsFileName, &endpoints_line);
+                    shared_root + "/" + playden::community::kDevEndpointsFileName, &endpoints_line);
                 if (!endpoints_line.empty())
                     playden::app::AppendLogLine(log_root, "community.log", playden::diagnostics::RedactSecrets(endpoints_line));
             }
@@ -1290,7 +1433,8 @@ int main() {
             // same folder. Only that worker reads the sharing ID.
             sharing_http.emplace(paths.trust_store);
             playden::homebrew::SharingServiceConfig sharing_config;
-            sharing_config.store_root = community_root;
+            // The sharing ID and the votes are the PS5 user's own.
+            sharing_config.store_root = user_root + "/community-recipes";
             sharing_config.endpoints = community_endpoints;
             sharing_config.fetch = [client = &*sharing_http](const playden::steam::HttpRequest& request, const std::atomic<bool>& cancel) {
                 return client->Perform(request, cancel);
@@ -1710,6 +1854,35 @@ int main() {
         playden::homebrew::PublisherAccounts publisher_accounts(std::move(publisher_config));
         playden::homebrew::Controller services(simulation, stores, &persistence, &installs, &cloud, runtime_host.get(), auth_log);
         services.SetPublisherAccounts(&publisher_accounts);
+        std::thread home_guard;
+        if (ps5_user != playden::runtime::kNoPs5User && !paths.runtime_data_root.empty()) {
+            const auto start = playden::runtime::TakeHomeStart(paths.runtime_data_root + "/runtime-state", ps5_user,
+                                                               static_cast<std::int64_t>(std::time(nullptr)));
+            if (start)
+                playden::app::AppendLogLine(log_root, "launch.log", "home start title=" + *start + " set up for another PS5 user");
+            services.SetPs5User(start.value_or(std::string()));
+            // Watches for a game started from Home that is set up for another PS5 user (tools/home-guard).
+            home_guard = std::thread([payload = paths.title_root + "/home-guard.elf"] {
+                playden::ps5::HomeGuardConfig config;
+                config.ask = playden::ps5::AskHomeGuard;
+                config.log = [](const std::string& line) { playden::app::AppendLogLine(log_root, "launch.log", line); };
+                config.launch = [&payload](std::string* error) {
+                    std::string elf;
+                    if (FILE* file = std::fopen(payload.c_str(), "rb")) {
+                        char buffer[4096];
+                        std::size_t n;
+                        while ((n = std::fread(buffer, 1, sizeof buffer, file)) > 0) elf.append(buffer, n);
+                        std::fclose(file);
+                    }
+                    if (elf.empty()) {
+                        *error = "home-guard.elf is missing";
+                        return false;
+                    }
+                    return playden::ps5::SendToPayloadLoader(elf, error);
+                };
+                (void)playden::ps5::EnsureHomeGuard(config);
+            });
+        }
         services.SetDownloadServers(&servers);
         services.SetWorkshopListing(&workshop_listing);
         services.SetFriends(friends.get());
@@ -1792,8 +1965,30 @@ int main() {
         std::uint64_t last_render_us = 0;
         int slow_frames = 0;
         bool system_menu_open = false;
+        // Another PS5 user at the console never sees this one's Playden: it is covered at once, and opens again as
+        // theirs. While Playden is in the background it stays as it is (a download goes on): they may never open it.
+        bool reopen_for_other_user = false;
+        std::uint64_t user_looked_us = 0, other_user_since_us = 0;
         for (;;) {
             const auto now = hui::sys::monotonic_us();
+#if !PLAYDEN_UI_SIMULATION
+            if (ps5_user != playden::runtime::kNoPs5User && now - user_looked_us >= 250000) {
+                user_looked_us = now;
+                const auto user = foreground_ps5_user();
+                if (user == ps5_user) {
+                    simulation.EndPs5UserSwitch();
+                    other_user_since_us = 0;
+                } else if (user != playden::runtime::kNoPs5User) {
+                    simulation.ShowPs5UserSwitch(ps5_user_name(user));
+                    if (!playden_in_front()) other_user_since_us = 0;
+                    else if (other_user_since_us == 0) other_user_since_us = now;
+                    else if (now - other_user_since_us >= 1000000 && !simulation.state().switching_ps5_user.empty()) {
+                        reopen_for_other_user = true;
+                        break;
+                    }
+                }
+            }
+#endif
             const auto count = pad.read(samples);
             const auto input = tracker.update(std::span<const hui::PadSample>(samples.data(), count), now);
             if (pad.system_menu_open() != system_menu_open) {
@@ -1964,7 +2159,8 @@ int main() {
             pad.tick(1.0F / 60.0F);
         }
 #if !PLAYDEN_UI_SIMULATION
-        playden::app::AppendLogLine(log_root, "launch.log", "quit requested");
+        playden::app::AppendLogLine(log_root, "launch.log", reopen_for_other_user ? "another PS5 user: Playden opens again"
+                                                                                  : "quit requested");
         if (web_probe.running()) {
             web_probe.Stop();
             playden::app::AppendLogLine(log_root, "web.log", "probe stopped");
@@ -1993,26 +2189,22 @@ int main() {
         sharing->Shutdown();
         playden::app::AppendLogLine(log_root, "launch.log", "shutdown self-update start");
         self_update.Shutdown();
+        if (home_guard.joinable()) home_guard.join();
         playden::app::AppendLogLine(log_root, "launch.log", "shutdown done");
         if (self_update.Snapshot().restart_requested || self_update.Snapshot().rollback_requested) {
             // The relaunch payload starts first: it waits until Playden has gone, then opens it again.
-            std::string elf, error;
-            if (FILE* file = std::fopen((paths.title_root + "/self-update-relaunch.elf").c_str(), "rb")) {
-                char buffer[4096];
-                std::size_t n;
-                while ((n = std::fread(buffer, 1, sizeof buffer, file)) > 0) elf.append(buffer, n);
-                std::fclose(file);
-            }
-            const std::string request = "/data/playden/self-update/relaunch-title";
-            FILE* title = std::fopen(request.c_str(), "w");
-            const bool requested = title && std::fputs(PLAYDEN_PS5_TITLE_ID "\n", title) >= 0;
-            if (title) std::fclose(title);
-            const bool sent = !elf.empty() && requested && playden::ps5::SendToPayloadLoader(elf, &error);
+            std::string error;
+            const bool sent = send_relaunch_payload(paths.title_root, &error);
             playden::app::AppendLogLine(log_root, "update.log", std::string("self-update: relaunch payload ") +
-                                                                    (sent ? "sent" : "not sent: " + (elf.empty() ? std::string("missing") : error)));
+                                                                    (sent ? "sent" : "not sent: " + error));
             const bool swapped = self_update.ApplyAtQuit();
             playden::app::AppendLogLine(log_root, "update.log", std::string("self-update: quit ") +
                                                                     (swapped ? "with the new files in place" : "without changing the app"));
+        } else if (reopen_for_other_user) {
+            // Not sent: Playden is closed all the same, and opens as theirs when they open it.
+            std::string error;
+            const bool sent = send_relaunch_payload(paths.title_root, &error);
+            playden::app::AppendLogLine(log_root, "launch.log", "relaunch payload " + (sent ? std::string("sent") : "not sent: " + error));
         }
         // Uninstall Playden finished this run: what the services wrote while stopping (logs, preferences) goes
         // too. Kept saves stay (a removal that deleted them left none to keep).

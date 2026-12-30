@@ -73,9 +73,9 @@ scripts/build-homebrew-ps5.sh
 ```
 
 The first script builds the root helper that gives the title access to `/data`. The second builds the launcher
-title `FAKE77031` into `build/homebrew-ps5/dist/FAKE77031`, with the three small payloads it sends to the payload
-loader (the title remover, the self-update's relaunch payload and the [USB Ethernet daemon](usb-ethernet.md), which needs
-`git submodule update --init third_party/lwip`). Neither script contacts a console.
+title `FAKE77031` into `build/homebrew-ps5/dist/FAKE77031`, with the four small payloads it sends to the payload
+loader (the title remover, the relaunch payload, the [Home guard](ps5-users.md) and the
+[USB Ethernet daemon](usb-ethernet.md), which needs `git submodule update --init third_party/lwip`). Neither script contacts a console.
 
 The build checks the pinned revisions and hashes. If it stops with a mismatch, do not edit the hash: find out why
 the input changed. The PS5 build is reproducible, so the same sources give the same `eboot.bin` in any checkout.

@@ -154,6 +154,48 @@ bool Controller::HandOverForHome(const GameId& game) {
   return runtime_->HandOverForHome(*app, std::chrono::seconds(10));
 }
 
+void Controller::SetPs5User(std::string start_title) {
+  ps5_user_ = true;
+  start_title_ = std::move(start_title);
+}
+
+bool Controller::SteamSettled() const {
+  switch (model_.state().account().authentication) {
+    case AuthState::Restoring:
+    case AuthState::Syncing:
+    case AuthState::SigningOut: return false;
+    case AuthState::SignedIn:
+    case AuthState::Offline: break;
+    default: return true;
+  }
+  if (!cloud_ || saves_root_.empty()) return true;
+  const bool looked = model_.state().account().authentication == AuthState::SignedIn ? startup_quick_check_ : !place_saves_offline_;
+  return looked && !cloud_account_changed_ && !pending_job_ && cloud_->Snapshot().job.kind == steam::CloudJobKind::kNone;
+}
+
+void Controller::TickPs5User() {
+  if (!ps5_user_ || !runtime_) return;
+  const auto shared = runtime_->Shared();
+  if (shared->status != RuntimeHostStatus::kReady || !SteamSettled()) return;
+  const auto now = std::chrono::steady_clock::now();
+  const auto auth = model_.state().account().authentication;
+  const std::uint64_t account = auth == AuthState::SignedIn || auth == AuthState::Offline ? cloud_account_ : 0;
+  if (titles_placed_for_ != account || (shared->titles_to_place && titles_retry_ && now >= *titles_retry_)) {
+    titles_placed_for_ = account;
+    titles_retry_ = now + std::chrono::seconds(30);
+    runtime_->PlaceTitles();
+  }
+  if (start_title_.empty()) return;
+  if (!start_title_until_) start_title_until_ = now + std::chrono::seconds(60);
+  for (const auto& install : shared->installs)
+    if (install.title_id == start_title_ && model_.PlayFromHome(install.game)) {
+      start_title_.clear();
+      return;
+    }
+  // Signed out, or a game this account doesn't list: Playden stays open, where the player can sign in.
+  if (now >= *start_title_until_) start_title_.clear();
+}
+
 void Controller::Shutdown() {
   if (shut_down_) return;
   shut_down_ = true;
@@ -506,6 +548,7 @@ void Controller::Tick() {
   lap(6);
   // Before the runtime: a Play refused for a missing account asks about a game the model knows is the publisher's.
   TickPublishers();
+  TickPs5User();
   TickRuntime();
   TickCommunity();
   TickSharing();

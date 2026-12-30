@@ -31,6 +31,11 @@
     "lwip_revision": "77dcd25a72509eb83f72b033d219b1d40cd8eb95",
     "source": "tools/usb-ethernet with the third_party/lwip submodule (https://github.com/lwip-tcpip/lwip.git at lwip_revision); build with scripts/build-usb-ethernet.sh (reproducible; sent by Playden to the payload loader on 127.0.0.1:9021 while Settings > Downloads > USB ethernet adapter is on)"
   },
+  "home_guard": {
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "payload_sdk": "ps5_payload_sdk",
+    "source": "tools/home-guard/main.c; build with scripts/build-home-guard.sh (reproducible; sent by Playden to the payload loader on 127.0.0.1:9021 when it starts and none runs yet)"
+  },
   "miniz": {
     "version": "3.0.2",
     "source": "https://github.com/richgel999/miniz/releases/download/3.0.2/miniz-3.0.2.zip (amalgamated miniz.c/miniz.h)",

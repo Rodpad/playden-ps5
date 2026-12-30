@@ -9,6 +9,7 @@
 #include "runtime/game_settings.h"
 #include "runtime/install_service.h"
 #include "runtime/account_saves.h"
+#include "runtime/ps5_users.h"
 #include "runtime/launch_service.h"
 #include "runtime/my_presets.h"
 #include "runtime/my_templates.h"
@@ -285,6 +286,15 @@ struct RuntimeHostConfig {
   // cloud_saves_root).
   runtime::AccountSaves* account_saves = nullptr;
   std::function<std::string(std::uint64_t)> account_key;
+  // The PS5 user this Playden runs for, and the one it was first set up by (runtime/ps5_users.h). With one, each title's
+  // file says whom it is set up for, so a start from another PS5 user's Home screen goes through Playden first. 0: a
+  // console where nobody is told apart.
+  runtime::Ps5UserId ps5_user = runtime::kNoPs5User;
+  runtime::Ps5UserId first_ps5_user = runtime::kNoPs5User;
+  // Keeps the PS5 users' saves apart in games of the other stores, under ps5_save_slot (runtime::Ps5UserSaveSlot).
+  // Never the Cloud service's account_saves: that one asks Steam's files whose the saves are.
+  runtime::AccountSaves* ps5_user_saves = nullptr;
+  std::string ps5_save_slot;
   std::function<bool(std::string* error)> finish_games_move;
   // Publisher games (runtime/publisher_*.h): the console folder with the pack (<root>/<version>/). The upload tool
   // creates it over FTP, so Playden writes there only as root (the pack download, update::UpdateService::CheckPack).
@@ -665,6 +675,8 @@ struct RuntimeSnapshot {
   std::uint64_t maintenance_handled = 0;
   // How many HandOverForHome requests the worker has finished.
   std::uint64_t home_handoffs_handled = 0;
+  // PlaceTitles: titles still set up for another PS5 user or account because something of a game ran.
+  std::size_t titles_to_place = 0;
   // Bytes in each game's Windows user folders (installed and kept), from the latest MeasureSaves.
   std::map<std::uint32_t, std::uint64_t> save_bytes;
   // What Playden saw of each game's play on this console (#446), and a number that grows with each change.
@@ -877,6 +889,10 @@ class RuntimeHost {
   void RecheckInstalls();
   // The signed-in Steam account, for the Steamworks emulator's settings (empty when signed out).
   void SetSteamAccount(std::string account_name, std::uint64_t steam_id);
+  // Sets every title up for this PS5 user and their accounts, one between other work, so that a start from the Home
+  // screen has the right saves and the right Steam account. Called once the account is known and its saves were looked
+  // at; RuntimeSnapshot::titles_to_place says how many have to wait.
+  void PlaceTitles();
   // How the account shows to Steam friends in Online games (Friends tab › Appear invisible): written into each handoff
   // from now on (runtime/online_session.h). A handoff kept for the Home screen keeps the choice it was written with
   // until it is written again: at the game's next Play, a change of its settings or the account's next sign-in (each
@@ -1175,6 +1191,16 @@ class RuntimeHost {
                      const std::string& setup_program = {});
   // The Steam step, now with the account, for the games whose emulator waited for it (steam_step_waiting_).
   void CatchUpSteamworks(Composition& composition);
+  // Whom this Playden's start would set the title up for; nothing for a Steam game while signed out of Steam, whose
+  // saves stay whose they are.
+  std::optional<runtime::TitleUser> TitleUserNow(const runtime::RuntimeInstall& record);
+  // Why Play must not start the title as it is: another PS5 user's saves are in it, and this one is signed out.
+  std::string OtherUsersTitle(const runtime::RuntimeInstall& record);
+  void RecordTitleUser(const runtime::RuntimeInstall& record, const runtime::TitleUser& user);
+  // Titles from before PS5 users were told apart are the first one's, or nobody's until somebody says so.
+  void StampTitles(Composition& composition);
+  // One title of PlaceTitles. False when none is left.
+  bool PlaceNextTitle(Composition& composition);
   // Generic steps.
   void MediaStep(Composition& composition, const runtime::RuntimeInstall& record);
   std::string Ue3EulaStep(const GameFiles& files);
@@ -1671,6 +1697,9 @@ class RuntimeHost {
   // Records the store_publisher values SetStorePublishers gave on the prepared Steam games that differ.
   void RecordStorePublishers(Composition& composition, const std::map<std::uint32_t, std::string>& values);
   bool installs_recheck_requested_ = false;
+  bool place_titles_due_ = false;    // guarded by mutex_
+  std::set<std::string> place_titles_tried_;  // guarded by mutex_: install IDs done or waiting in this round
+  std::size_t place_titles_waiting_ = 0;      // guarded by mutex_
   bool steam_catch_up_due_ = false;  // guarded by mutex_: CatchUpSteamworks has games to try
   bool steam_account_changed_ = false;  // guarded by mutex_: kept Steam sessions follow the account
   // The Steam session for this batch of work, read before its effective-UID hold (worker thread only).

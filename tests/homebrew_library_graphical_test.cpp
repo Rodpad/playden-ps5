@@ -136,6 +136,17 @@ int main(int argc,char** argv) {
       assert(renderer.diagnostics().focused_control_key=="root-quit");
     }
     {
+      Simulation owner({}, {}, ModelMode::Live);
+      owner.AskPs5Owner("synthetic_account","Second player");
+      for(int i=0;i<16;++i) renderer.draw(owner,1920,1080);
+      assert(renderer.capture_png(output/"ps5-owner.png",1920,1080));
+      assert(renderer.diagnostics().focused_control_key=="ps5-owner-mine");
+      Simulation switching({}, {}, ModelMode::Live);
+      switching.ShowPs5UserSwitch("Second player");
+      for(int i=0;i<16;++i) renderer.draw(switching,1920,1080);
+      assert(renderer.capture_png(output/"ps5-switch.png",1920,1080));
+    }
+    {
       // A start with a saved account: Steam restores, and the screen says it is loading, not Welcome.
       Simulation starting({}, {}, ModelMode::Live);
       starting.UpdateAccount({AuthState::Restoring,{},{},{},{},true});

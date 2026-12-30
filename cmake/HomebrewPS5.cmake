@@ -283,6 +283,22 @@ function(playden_add_homebrew_ps5_title)
 		list(APPEND native_helper_package_commands
 			COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${PLAYDEN_USB_ETHERNET_ELF}" "${app}/usb-ethernet.elf")
 	endif()
+	# The Home guard (tools/home-guard), pinned the same way.
+	set(PLAYDEN_HOME_GUARD_ELF "" CACHE FILEPATH "Home guard built by scripts/build-home-guard.sh")
+	if(PLAYDEN_NATIVE_RUNTIME_ACCESS)
+		if(NOT PLAYDEN_HOME_GUARD_ELF OR NOT EXISTS "${PLAYDEN_HOME_GUARD_ELF}" OR IS_SYMLINK "${PLAYDEN_HOME_GUARD_ELF}")
+			message(FATAL_ERROR "Native runtime packaging requires the Home guard: run scripts/build-home-guard.sh")
+		endif()
+		string(JSON expected_home_guard_sha GET "${dependency_lock}" home_guard sha256)
+		file(SHA256 "${PLAYDEN_HOME_GUARD_ELF}" actual_home_guard_sha)
+		if(NOT actual_home_guard_sha STREQUAL expected_home_guard_sha)
+			message(FATAL_ERROR "Home guard pin mismatch: ${actual_home_guard_sha}")
+		endif()
+		set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PLAYDEN_HOME_GUARD_ELF}")
+		list(APPEND package_inputs "${PLAYDEN_HOME_GUARD_ELF}")
+		list(APPEND native_helper_package_commands
+			COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${PLAYDEN_HOME_GUARD_ELF}" "${app}/home-guard.elf")
+	endif()
 	set(playden_title_name "Playden")
 	# A dev-endpoints build says so: in its name on the console, and with a marker file that
 	# tools/write_update_manifest.py refuses, so it can't become a release.

@@ -1115,6 +1115,18 @@ void RuntimeHost::SetSteamAccount(std::string account_name, std::uint64_t steam_
   wake_.notify_all();
 }
 
+void RuntimeHost::PlaceTitles() {
+  if (config_.ps5_user == rt::kNoPs5User) return;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stopping_) return;
+    place_titles_due_ = true;
+    place_titles_tried_.clear();
+    place_titles_waiting_ = 0;
+  }
+  wake_.notify_all();
+}
+
 std::uint64_t RuntimeHost::SubmitPublisherSignIn(rt::Publisher publisher, std::string credential) {
   auto request = std::make_unique<PublisherRequest>();
   request->kind = PublisherRequest::Kind::kSignIn;
@@ -1847,6 +1859,92 @@ void RuntimeHost::CatchUpSteamworks(Composition& c) {
       SettleBottle(c, *record, "steamworks");
     Log("steamworks catch-up app=" + app + " " + (refused.empty() ? std::string("applied") : "failed: " + refused));
   }
+}
+
+std::optional<rt::TitleUser> RuntimeHost::TitleUserNow(const rt::RuntimeInstall& record) {
+  rt::TitleUser user{config_.ps5_user, {}};
+  if (GameOf(record).store != Store::kSteam || !config_.account_key) return user;
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!steam_id_) return std::nullopt;
+  user.account = config_.account_key(steam_id_);
+  return user;
+}
+
+std::string RuntimeHost::OtherUsersTitle(const rt::RuntimeInstall& record) {
+  if (config_.ps5_user == rt::kNoPs5User || TitleUserNow(record)) return {};
+  const auto placed = rt::ReadTitleUser(config_.state_root, record.title_id);
+  if (!placed || placed->user == config_.ps5_user) return {};
+  return "This game is set up with another PS5 user's saves. Sign in to Steam to play it with your own.";
+}
+
+void RuntimeHost::RecordTitleUser(const rt::RuntimeInstall& record, const rt::TitleUser& user) {
+  if (config_.ps5_user == rt::kNoPs5User || record.title_id.empty()) return;
+  if (const auto placed = rt::ReadTitleUser(config_.state_root, record.title_id); placed && *placed == user) return;
+  if (!rt::WriteTitleUser(config_.state_root, record.title_id, user))
+    Log("title user title=" + record.title_id + " could not be recorded");
+}
+
+void RuntimeHost::StampTitles(Composition& c) {
+  if (config_.ps5_user == rt::kNoPs5User) return;
+  const auto first = config_.first_ps5_user == rt::kNoPs5User ? rt::kUnclaimedPs5User : config_.first_ps5_user;
+  for (const auto& record : c.repository.Snapshot()) {
+    if (record.title_id.empty()) continue;
+    const auto placed = rt::ReadTitleUser(config_.state_root, record.title_id);
+    // Nobody's until now, and somebody has said whose the first Playden is since.
+    if (!placed || (placed->user == rt::kUnclaimedPs5User && placed->account.empty() && first != rt::kUnclaimedPs5User))
+      RecordTitleUser(record, {first, {}});
+  }
+}
+
+bool RuntimeHost::PlaceNextTitle(Composition& c) {
+  std::optional<rt::RuntimeInstall> next;
+  std::optional<rt::TitleUser> placed, wanted;
+  for (const auto& record : c.repository.Snapshot()) {
+    if (record.state != rt::PreparationState::kReady || record.title_id.empty()) continue;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (place_titles_tried_.count(record.install_id)) continue;
+    }
+    wanted = TitleUserNow(record);
+    if (!wanted) continue;
+    placed = rt::ReadTitleUser(config_.state_root, record.title_id);
+    if (placed && *placed == *wanted) continue;
+    next = record;
+    break;
+  }
+  if (!next) return false;
+  const auto app = std::to_string(next->runtime_number);
+  const auto busy = MaintenanceRefusal(c, *next);
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    place_titles_tried_.insert(next->install_id);
+    if (!busy.empty()) ++place_titles_waiting_;
+  }
+  if (!busy.empty()) {
+    Log("title user app=" + app + " waits: " + busy);
+    return true;
+  }
+  // While it changes hands it is nobody's: a stop half way sends the next start from Home through Playden.
+  const bool other_user = !placed || placed->user != wanted->user;
+  if (other_user) RecordTitleUser(*next, {rt::kUnclaimedPs5User, wanted->account.empty() ? "placing" : wanted->account});
+  auto refused = ClaimAccountSaves(*next, false);
+  // The Steam account of the emulator, Epic's sign-in and a kept Steam session are the ones Play would set.
+  if (refused.empty()) refused = RepublishSettings(c, *next);
+  const auto current = c.records.Find(next->install_id);
+  if (refused.empty() && other_user && current) {
+    RemovePublisherCredentialFor(c, *current);
+    PlacePublisherCredentialForHome(c, *current);
+  }
+  if (refused.empty()) {
+    RecordTitleUser(*next, *wanted);
+  } else if (!other_user && placed->account.empty()) {
+    // Set up before PS5 users were told apart, by this one: it starts from Home as it did.
+  } else {
+    RecordTitleUser(*next, {rt::kUnclaimedPs5User, wanted->account.empty() ? "placing" : wanted->account});
+  }
+  Log("title user app=" + app + " title=" + next->title_id + " " +
+      (refused.empty() ? std::string("set up for this PS5 user and account") : "not set up: " + refused));
+  return true;
 }
 
 // How long a failed ask for a game's Steam Input configuration waits before Play asks again.
@@ -5566,7 +5664,8 @@ void RuntimeHost::RunPlay(Composition& c, std::uint32_t app_id, const std::strin
       // launch preflight heals it too, but only after them.
       if (idle) HealBottle(c, record->data_root, record->title_id, &*record);
       // The saves the game is about to read are the signed-in account's, also when Cloud sync is off for it.
-      const std::string not_ours = idle ? ClaimAccountSaves(*record, false) : std::string();
+      std::string not_ours = idle ? OtherUsersTitle(*record) : std::string();
+      if (idle && not_ours.empty()) not_ours = ClaimAccountSaves(*record, false);
       // A publisher game: the status its last session left first (an expired sign-in asks for a
       // new one), then its files, then the credential, the last of them.
       if (idle) ApplyPublisherStatus(c, *record, false, true);
@@ -5625,6 +5724,9 @@ void RuntimeHost::RunPlay(Composition& c, std::uint32_t app_id, const std::strin
       if (settings.empty() && setup_program.empty())
         if (const auto latest = current ? current : c.records.Find(record->install_id)) LogPlaySettings(c, *latest);
       if (refusal_code == kPlayRefusalPublisherUnsupported) for_player = true;
+      // From here on its tile starts it for this PS5 user too.
+      if (idle && settings.empty())
+        if (const auto user = TitleUserNow(*record)) RecordTitleUser(*record, *user);
       result = settings.empty() ? c.launch->Request(record->install_id)
                                 : rt::LaunchResult::Failure(rt::LaunchError::kPreflight, settings);
       // What this Play asked of the bridge once is for this start only, kept handoff or not.
@@ -8682,6 +8784,7 @@ std::string RuntimeHost::RunRemove(Composition& c, std::uint32_t app, bool delet
       return fail("erase", "The PS5 title's folder can't be checked; try again to finish.", detail);
     return fail("erase", "The uninstall could not be finished; try again to finish.", detail);
   }
+  rt::RemoveTitleUser(config_.state_root, record.title_id);
   // The title is gone; a stale entry would only let a later title with its ID start early.
   if (const auto listed = SyncTitleAllowList(c); !listed.empty()) Log("remove allow-list: " + listed);
   // The game's generated recipe (applied, or kept beside a community recipe) is made again from
@@ -8714,6 +8817,25 @@ std::string RuntimeHost::RunRemove(Composition& c, std::uint32_t app, bool delet
 
 std::string RuntimeHost::ClaimAccountSaves(const rt::RuntimeInstall& record, bool deleting) {
   const auto game = GameOf(record);
+  if (game.store != Store::kSteam && config_.ps5_user_saves && !config_.ps5_save_slot.empty() && !config_.cloud_saves_root.empty()) {
+    // No account per save here: the saves are the PS5 user's.
+    rt::SaveSet set;
+    set.state_root = (HostPath(config_.cloud_saves_root) / ToKey(game)).string();
+    set.prefix_root = (HostPath(record.data_root) / "library/prefixes/game").string();
+    if (!record.install_path.empty()) set.game_root = HostPath(record.install_path).string();
+    auto claim = config_.ps5_user_saves->Claim(set, config_.ps5_save_slot);
+    // Saves from before PS5 users were told apart are the first one's.
+    if (claim.status == rt::SaveClaim::kUnknown) {
+      claim = config_.ps5_user_saves->Answer(set, "ps5-first", true);
+      if (claim.status != rt::SaveClaim::kFailed) claim = config_.ps5_user_saves->Claim(set, config_.ps5_save_slot);
+    }
+    if (claim.switched) Log("user saves app=" + std::to_string(record.runtime_number) + " put in place for this PS5 user");
+    if (claim.status == rt::SaveClaim::kFailed || claim.status == rt::SaveClaim::kUnknown) {
+      Log("user saves app=" + std::to_string(record.runtime_number) + " failed: " + claim.message);
+      return claim.message.empty() ? "This PS5 user's saves could not be put in place." : claim.message;
+    }
+    return {};
+  }
   if (!config_.account_saves || !config_.account_key || config_.cloud_saves_root.empty() || game.store != Store::kSteam) return {};
   std::uint64_t steam_id = 0;
   {
@@ -10405,6 +10527,9 @@ bool RuntimeHost::ScanPlays(Composition& c) {
   std::size_t found = 0;
   for (const auto& record : c.repository.Snapshot()) {
     if (record.state != rt::PreparationState::kReady || record.title_id.empty()) continue;
+    // Another PS5 user's title: that play is theirs.
+    if (const auto user = config_.ps5_user != rt::kNoPs5User ? rt::ReadTitleUser(config_.state_root, record.title_id) : std::nullopt;
+        user && user->user != config_.ps5_user && user->user != rt::kUnclaimedPs5User) continue;
     // A record dated ahead of the clock (set back since) is passed over, so it never stays ahead of real plays.
     const auto played = c.sessions->LastPlayed(record, config_.now_ms() / 1000 + 60);
     if (!played) continue;
@@ -10707,6 +10832,7 @@ bool RuntimeHost::RunServices() {
             Log("startup settings app=" + std::to_string(record.runtime_number) + " " + (refused.empty() ? "applied" : refused));
         }
       RemoveFinishedRequests(c);
+      StampTitles(c);
       step("settings");
       RefreshPublishers();  // hashes the pack: after startup, on the worker's first pass
       const bool kit_available = c.kit.has_value();
@@ -10804,6 +10930,7 @@ bool RuntimeHost::RunServices() {
     bool renew_check = false;
     bool registration_check = false;
     bool share_runtime = false;
+    bool place_titles = false;
     {
       std::unique_lock<std::mutex> lock(mutex_);
       // Preparation changes install records that Handoff reads on the
@@ -10817,6 +10944,7 @@ bool RuntimeHost::RunServices() {
                installs_recheck_requested_ ||
                steam_account_changed_ ||
                (steam_catch_up_due_ && steam_id_ != 0 && !snapshot_.handoff_ready) ||
+               (place_titles_due_ && !snapshot_.handoff_ready && !launch_poll_) ||
                (!remove_requests_.empty() && !snapshot_.handoff_ready) ||
                (!kept_delete_requests_.empty() && !snapshot_.handoff_ready) ||
                (playden_removal_request_ && !snapshot_.handoff_ready) ||
@@ -10898,6 +11026,7 @@ bool RuntimeHost::RunServices() {
       if (std::exchange(store_drm_changed_, false)) store_drm_values = store_drm_;
       installs_recheck_requested_ = false;
       gone_changed = std::exchange(gone_installs_changed_, false);
+      place_titles = place_titles_due_ && !snapshot_.handoff_ready && !launch_poll_;
       account_changed = steam_account_changed_;
       steam_account_changed_ = false;
       prepare_pending = !prepare_requests_.empty();
@@ -10925,7 +11054,7 @@ bool RuntimeHost::RunServices() {
       }
     } forget_online_session{this};
     if (composition && config_.online_session &&
-        (account_changed || prepare_pending || !plays.empty() || !maintenance.empty() || !relocations.empty() ||
+        (account_changed || prepare_pending || place_titles || !plays.empty() || !maintenance.empty() || !relocations.empty() ||
          !home_handoffs.empty())) {
       batch_online_session_ = config_.online_session();
       batch_online_session_loaded_ = true;
@@ -11183,6 +11312,25 @@ bool RuntimeHost::RunServices() {
       // Without the services (no state root, records unreadable) nothing waits: the flag goes all the same.
       if (catch_up && composition) CatchUpSteamworks(*composition);
     }
+    // One title at a time, and only when nothing the player asked for waits.
+    if (place_titles) {
+      bool step = false;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        step = !stopping_ && !launch_poll_ && !snapshot_.handoff_ready && play_requests_.empty() &&
+               maintenance_requests_.empty() && remove_requests_.empty() && relocation_requests_.empty();
+      }
+      if (step && !(composition && PlaceNextTitle(*composition))) {
+        std::size_t waiting = 0;
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          place_titles_due_ = false;
+          waiting = place_titles_waiting_;
+        }
+        Publish([&](RuntimeSnapshot& s) { s.titles_to_place = waiting; });
+      }
+      ClearWork();
+    }
     if (registration_check && composition) CheckWaitingRegistrations(*composition);
     // One preparation per pass, taken from the front of the queue only as it starts, so PrepareNext
     // reorders everything not started yet. A handoff that became ready during this pass reads install
@@ -11227,6 +11375,16 @@ bool RuntimeHost::RunServices() {
         // A game prepared again gets back the saves it kept when it was uninstalled,
         // before it can first be started (from Home, while it waits for registration).
         if (refusal.empty()) refusal = RestoreKeptSaves(*composition, request.runtime_number);
+        // Its first start may be from Home: the kept saves are this account's, or that start goes through Playden.
+        if (refusal.empty() && config_.ps5_user != rt::kNoPs5User)
+          for (const auto& record : composition->repository.Snapshot()) {
+            if (record.runtime_number != request.runtime_number || record.title_id.empty()) continue;
+            const auto user = TitleUserNow(record);
+            const auto unclaimed = !user ? std::string("signed out of Steam") : ClaimAccountSaves(record, false);
+            if (unclaimed.empty()) RecordTitleUser(record, *user);
+            else if (rt::ReadTitleUser(config_.state_root, record.title_id) != rt::TitleUser{config_.ps5_user, {}})
+              RecordTitleUser(record, {rt::kUnclaimedPs5User, "placing"});
+          }
         // Settings saved while the game was being prepared (after its profile was written) reach
         // the title as soon as it is ready; the check at startup ran before that.
         if (refusal.empty() && !awaiting)

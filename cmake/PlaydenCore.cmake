@@ -124,10 +124,13 @@ target_include_directories(playden_runtime_private_directories PUBLIC "${CMAKE_S
 target_compile_features(playden_runtime_private_directories PUBLIC cxx_std_17)
 target_link_libraries(playden_runtime_private_directories PUBLIC playden_managed_directory)
 
-# Each store account's saves, kept apart (runtime/account_saves.h).
-add_library(playden_account_saves STATIC "${CMAKE_SOURCE_DIR}/src/runtime/account_saves.cpp")
-target_include_directories(playden_account_saves PUBLIC "${CMAKE_SOURCE_DIR}/src")
+# Each store account's saves, kept apart (runtime/account_saves.h), and each PS5 user's own data (runtime/ps5_users.h,
+# which shares tools/home-guard/guard.h with the Home guard payload).
+add_library(playden_account_saves STATIC "${CMAKE_SOURCE_DIR}/src/runtime/account_saves.cpp"
+    "${CMAKE_SOURCE_DIR}/src/runtime/ps5_users.cpp")
+target_include_directories(playden_account_saves PUBLIC "${CMAKE_SOURCE_DIR}/src" PRIVATE "${CMAKE_SOURCE_DIR}/tools")
 target_compile_features(playden_account_saves PUBLIC cxx_std_17)
+target_link_libraries(playden_account_saves PUBLIC playden_storage)
 if(PLAYDEN_PLATFORM_PS5)
     target_compile_definitions(playden_account_saves PRIVATE PLAYDEN_PLATFORM_PS5=1)
 endif()
@@ -402,8 +405,9 @@ target_include_directories(playden_publication_transaction PUBLIC "${CMAKE_SOURC
 target_compile_features(playden_publication_transaction PUBLIC cxx_std_17)
 add_library(playden_native_coordinator STATIC "${CMAKE_SOURCE_DIR}/src/platform/ps5/native_coordinator.cpp"
     "${CMAKE_SOURCE_DIR}/src/platform/ps5/title_registry.cpp" "${CMAKE_SOURCE_DIR}/src/platform/ps5/title_remover.cpp"
-    "${CMAKE_SOURCE_DIR}/src/platform/ps5/title_allow_list.cpp" "${CMAKE_SOURCE_DIR}/src/platform/ps5/usb_ethernet.cpp")
-# tools: usb_ethernet.cpp shares the daemon's protocol.h (tools/usb-ethernet).
+    "${CMAKE_SOURCE_DIR}/src/platform/ps5/title_allow_list.cpp" "${CMAKE_SOURCE_DIR}/src/platform/ps5/usb_ethernet.cpp"
+    "${CMAKE_SOURCE_DIR}/src/platform/ps5/home_guard.cpp")
+# tools: usb_ethernet.cpp shares the daemon's protocol.h (tools/usb-ethernet), home_guard.cpp the guard's guard.h.
 target_include_directories(playden_native_coordinator PUBLIC "${CMAKE_SOURCE_DIR}/src" PRIVATE "${CMAKE_SOURCE_DIR}/tools")
 target_compile_features(playden_native_coordinator PUBLIC cxx_std_17)
 target_link_libraries(playden_native_coordinator PUBLIC playden_runtime_install_service playden_title_database
@@ -415,6 +419,10 @@ if(BUILD_TESTING AND NOT PLAYDEN_PLATFORM_PS5)
     add_executable(title_remover_test "${CMAKE_SOURCE_DIR}/tests/title_remover_test.cpp")
     target_link_libraries(title_remover_test PRIVATE playden_native_coordinator)
     add_test(NAME title_remover COMMAND title_remover_test)
+    add_executable(ps5_users_test "${CMAKE_SOURCE_DIR}/tests/ps5_users_test.cpp")
+    target_include_directories(ps5_users_test PRIVATE "${CMAKE_SOURCE_DIR}/tools")
+    target_link_libraries(ps5_users_test PRIVATE playden_account_saves playden_native_coordinator)
+    add_test(NAME ps5_users COMMAND ps5_users_test)
     add_executable(usb_ethernet_test "${CMAKE_SOURCE_DIR}/tests/usb_ethernet_test.cpp")
     target_link_libraries(usb_ethernet_test PRIVATE playden_native_coordinator)
     add_test(NAME usb_ethernet COMMAND usb_ethernet_test)

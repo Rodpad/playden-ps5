@@ -106,6 +106,10 @@ class Controller {
   // first start from Home (RuntimeHost::HandOverForHome). Blocks a few seconds at most; false when the runtime didn't
   // answer, or the game has no runtime number.
   bool HandOverForHome(const GameId& game);
+  // The PS5 users of this console have their own accounts and saves: each title is set up for this one once their
+  // account is known (RuntimeHost::PlaceTitles). start_title: a title started from its Home screen tile that was set up
+  // for somebody else (tools/home-guard); its game starts as with Play as soon as it can. Empty: none.
+  void SetPs5User(std::string start_title);
   void Shutdown();
   // Steam store descriptions, genres and controller support for the games the player opens.
   void SetStoreDetails(steam::StoreDetailsService* store_details) { store_details_ = store_details; }
@@ -602,6 +606,14 @@ class Controller {
   // results and put this one's saves in place for every game.
   std::uint64_t cloud_account_ = 0;
   bool cloud_account_changed_ = false;
+  // Whether the Steam account is settled: restored or not, and its saves looked at.
+  bool SteamSettled() const;
+  void TickPs5User();
+  bool ps5_user_ = false;
+  std::optional<std::uint64_t> titles_placed_for_;  // the Steam account, 0 while signed out
+  std::optional<std::chrono::steady_clock::time_point> titles_retry_;
+  std::string start_title_;
+  std::optional<std::chrono::steady_clock::time_point> start_title_until_;
   bool place_saves_offline_ = false;  // the account changed, and no job has put its saves in place yet
   // Games whose "Enable Cloud Saves" is off: a file in the game's save state folder, read once the folder is known.
   std::set<GameId> cloud_off_;

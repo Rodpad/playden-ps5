@@ -3794,6 +3794,67 @@ void Simulation::ShowPlaydenRemoved(bool complete, std::vector<std::string> note
     rebuild_view();
 }
 
+void Simulation::AskPs5Owner(const std::string& steam_account, const std::string& ps5_user) {
+    if (!live()) return;
+    // The screen "Root access is missing" uses: nothing else of Playden runs yet.
+    state_.root_access_missing = true;
+    state_.root_access_detail.clear();
+    state_.ps5_owner_question = true;
+    state_.ps5_owner_account = steam_account;
+    state_.ps5_user_name = ps5_user;
+    ps5_owner_answer_.reset();
+    state_.notices.clear();
+    state_.navigation.modals.clear();
+    state_.editor.active = false;
+    state_.navigation.route = Route::Startup;
+    state_.navigation.focus_key = "ps5-owner-mine";
+    rebuild_view();
+}
+
+std::optional<bool> Simulation::TakePs5OwnerAnswer() { return std::exchange(ps5_owner_answer_, std::nullopt); }
+
+void Simulation::ShowPs5UserSwitch(const std::string& ps5_user) {
+    const std::string name = ps5_user.empty() ? "another PS5 user" : ps5_user;
+    // Called every frame meanwhile: a store's answer may have opened another screen.
+    if (!live() || (state_.switching_ps5_user == name && state_.navigation.route == Route::Startup &&
+                    state_.navigation.modals.empty())) return;
+    // Uninstall Playden has the screen, or Playden can't be used anyway.
+    if (state_.switching_ps5_user.empty()) {
+        if (state_.root_access_missing) return;
+        before_ps5_user_switch_ = state_.navigation;
+    }
+    state_.switching_ps5_user = name;
+    state_.root_access_missing = true;
+    state_.navigation.modals.clear();
+    state_.editor.active = false;
+    state_.navigation.route = Route::Startup;
+    state_.navigation.focus_key.clear();
+    rebuild_view();
+}
+
+void Simulation::EndPs5UserSwitch() {
+    if (state_.switching_ps5_user.empty()) return;
+    state_.switching_ps5_user.clear();
+    state_.root_access_missing = false;
+    if (before_ps5_user_switch_) state_.navigation = std::move(*before_ps5_user_switch_);
+    before_ps5_user_switch_.reset();
+    rebuild_view();
+}
+
+bool Simulation::PlayFromHome(const GameId& game) {
+    if (!live() || state_.root_access_missing || !find_game(state_, game) || !state_.runtime_games.count(game)) return false;
+    while (!state_.navigation.modals.empty()) close_modal();
+    state_.navigation.route = Route::Details;
+    state_.navigation.detail_origin = Route::Home;
+    state_.navigation.detail_id = game;
+    state_.navigation.selected_game_id = game;
+    state_.navigation.focus_key = "details-play";
+    state_.runtime_games.at(game).play_detail.clear();
+    if (!update_locked(game)) pending_runtime_play_requests_.push_back(game);
+    rebuild_view();
+    return true;
+}
+
 void Simulation::UpdatePlaydenRemoval(bool running, const std::string& refusal) {
     if (running && !state_.removing_playden) {
         state_.removing_playden = true;
@@ -11018,6 +11079,23 @@ void Simulation::rebuild_view() {
             row("removed-note-" + std::to_string(index), RowKind::Status, state_.playden_removed_notes[index], "").enabled = false;
         row("root-quit", RowKind::Action, "Quit to Home", "root-quit");
         view_.legends = {"Cross Quit to Home"};
+    } else if (state_.navigation.route == Route::Startup && state_.root_access_missing && !state_.switching_ps5_user.empty()) {
+        view_.title = "Opening Playden for " + state_.switching_ps5_user + "…";
+        view_.subtitle = "The PS5 user changed. Playden closes and opens again with their own accounts and settings.";
+        view_.legends.clear();
+    } else if (state_.navigation.route == Route::Startup && state_.root_access_missing && state_.ps5_owner_question) {
+        view_.title = "Whose Playden is this?";
+        view_.subtitle = "Each PS5 user has their own accounts and settings now. " +
+            (state_.ps5_owner_account.empty()
+                 ? std::string("Playden was already set up on this console. ")
+                 : "Playden was already set up on this console, signed in to Steam as " + state_.ps5_owner_account + ". ") +
+            "Installed games stay shared.";
+        row("ps5-owner-mine", RowKind::Action, "This is mine", "ps5-owner-mine");
+        row("ps5-owner-new", RowKind::Action,
+            state_.ps5_user_name.empty() ? "Not mine: start fresh" : "Not mine: start fresh as " + state_.ps5_user_name,
+            "ps5-owner-new");
+        row("root-quit", RowKind::Action, "Quit to Home", "root-quit");
+        view_.legends = {"Cross Select"};
     } else if (state_.navigation.route == Route::Startup && state_.root_access_missing) {
         auto problem = describe_startup_problem(state_.root_access_detail, state_.root_access_granted);
         view_.title = std::move(problem.title);
@@ -16758,6 +16836,26 @@ bool Simulation::action(const std::string& logical_action, bool repeat) {
     // Without the root grant nothing else runs: Cross (or the action itself) quits to Home.
     if (state_.root_access_missing) {
         if (state_.removing_playden) return true;  // Uninstall Playden is running: nothing to do but wait
+        if (!state_.switching_ps5_user.empty()) return true;  // another PS5 user's input is not for this one's Playden
+        if (state_.ps5_owner_question) {
+            static const std::array<std::string_view, 3> choices{"ps5-owner-mine", "ps5-owner-new", "root-quit"};
+            auto at = std::find(choices.begin(), choices.end(), state_.navigation.focus_key);
+            if (at == choices.end()) at = choices.begin();
+            if (logical_action == "up" || logical_action == "down") {
+                if (logical_action == "up" ? at == choices.begin() : at + 1 == choices.end()) return false;
+                state_.navigation.focus_key = std::string(logical_action == "up" ? *(at - 1) : *(at + 1));
+                rebuild_view();
+                return true;
+            }
+            const std::string_view chosen = logical_action == "cross" ? *at : std::string_view(logical_action);
+            if (chosen == choices[0] || chosen == choices[1]) {
+                ps5_owner_answer_ = chosen == choices[0];
+                return true;
+            }
+            if (chosen != "root-quit") return false;
+            state_.quit_requested = true;
+            return true;
+        }
         if (logical_action != "cross" && logical_action != "root-quit") return false;
         state_.quit_requested = true;
         return true;

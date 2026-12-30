@@ -1,0 +1,90 @@
+// guard.h - What Playden's Home guard decides, and what it and Playden agree on.
+// Copyright (c) 2026 Playden contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// A game's Home screen tile starts the game without Playden. Its bottle then holds the saves and the store account of
+// whichever PS5 user Playden set it up for last. The guard (tools/home-guard, home-guard.elf in Playden's title) runs
+// outside Playden, sees a tile started by another PS5 user, closes the game while its title shell still starts, and
+// opens Playden instead, which puts that user's saves and account in place and starts the game.
+//
+// Playden writes one file per title, GUARD_USERS_DIR/<title ID>: "<PS5 user ID, 8 hex digits> <account>\n"
+// (runtime/ps5_users.h). GUARD_NOBODY means nobody is known to own what is in place, so everybody goes through Playden.
+// A title with no file starts as it is.
+//
+// Read by C (the guard) and C++ (Playden and the tests).
+#ifndef PLAYDEN_HOME_GUARD_H
+#define PLAYDEN_HOME_GUARD_H
+
+#include <stdint.h>
+#include <string.h>
+
+#define GUARD_VERSION 1
+// Next to the USB Ethernet daemon's ports, on 127.0.0.1 only: one request per connection, one line.
+// "status" is answered "home-guard=<GUARD_VERSION>\n", "quit" too, and ends the guard.
+#define GUARD_PORT 9193
+#define GUARD_STATE_DIR "/data/playden/runtime-state"
+#define GUARD_USERS_DIR GUARD_STATE_DIR "/title-users"
+// "<title ID> <PS5 user ID, 8 hex digits> <unix time>\n": the start Playden goes on with.
+#define GUARD_REQUEST_PATH GUARD_STATE_DIR "/home-start"
+#define GUARD_LOG_PATH "/data/playden/logs/home-guard.log"
+
+#define GUARD_NO_USER 0u
+#define GUARD_NOBODY 0xffffffffu
+// The same title is not sent to Playden again this soon, whatever its file says: a start is never caught in a loop.
+#define GUARD_AGAIN_MS 30000
+
+struct guard_state {
+    int started;       // the first look only notes what already runs
+    int app_id;        // the game or app in front at the last look
+    char title[10];    // the title last sent to Playden, and when
+    int64_t sent_ms;
+};
+
+static inline int guard_game_title(const char *title)
+{
+    size_t i;
+
+    if (!title || strlen(title) != 9 || strncmp(title, "FAKE78", 6) != 0) return 0;
+    for (i = 6; i < 9; ++i)
+        if (title[i] < '0' || title[i] > '9') return 0;
+    return 1;
+}
+
+// The PS5 user a title's file names; GUARD_NO_USER when it says nothing usable.
+static inline uint32_t guard_title_user(const char *text)
+{
+    uint32_t user = 0;
+    int i;
+
+    for (i = 0; i < 8; ++i) {
+        const char c = text[i];
+
+        if (c >= '0' && c <= '9') user = user << 4 | (uint32_t)(c - '0');
+        else if (c >= 'a' && c <= 'f') user = user << 4 | (uint32_t)(c - 'a' + 10);
+        else return GUARD_NO_USER;
+    }
+    return text[8] == ' ' || text[8] == '\n' || text[8] == '\0' ? user : GUARD_NO_USER;
+}
+
+// Whether the app in front is one this look sees for the first time. Its title is only asked for then.
+static inline int guard_new_app(struct guard_state *state, int app_id)
+{
+    const int fresh = state->started && app_id > 0 && app_id != state->app_id;
+
+    state->started = 1;
+    state->app_id = app_id;
+    return fresh;
+}
+
+// Whether a title that just started goes to Playden. placed: whom the title is set up for; user: who is at the console.
+static inline int guard_redirect(struct guard_state *state, const char *title, uint32_t placed, uint32_t user, int64_t now_ms)
+{
+    if (!guard_game_title(title) || placed == GUARD_NO_USER || user == GUARD_NO_USER || user == GUARD_NOBODY || placed == user)
+        return 0;
+    if (!strcmp(state->title, title) && now_ms - state->sent_ms < GUARD_AGAIN_MS) return 0;
+    memcpy(state->title, title, 10);
+    state->sent_ms = now_ms;
+    return 1;
+}
+
+#endif

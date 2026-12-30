@@ -28,4 +28,5 @@ mkdir -p "$out"
     done
     "$PS5_PAYLOAD_SDK/bin/prospero-clang" -Wl,--gc-sections -o "$out/usb-ethernet.elf" "${objects[@]}" -lpthread
 ' bash "$root" "$out")
+python3 "$root/tools/check_payload_startup.py" "$out/usb-ethernet.elf"
 echo "USB Ethernet daemon: $out/usb-ethernet.elf ($(shasum -a 256 "$out/usb-ethernet.elf" | cut -c1-16)…)"

@@ -3099,6 +3099,60 @@ void live_startup_waits_before_the_welcome() {
     }
 }
 
+void live_ps5_users() {
+    {
+        // The Playden set up before PS5 users had their own: nothing else is reachable until somebody says whose it is.
+        Simulation model({}, {}, ModelMode::Live);
+        model.AskPs5Owner("synthetic", "Second");
+        const auto& view = model.view();
+        check(view.title == "Whose Playden is this?" && view.subtitle.find("signed in to Steam as synthetic") != std::string::npos,
+              "ps5 owner: the question names the Steam account");
+        check(view.rows.size() == 3 && view.rows[1].title == "Not mine: start fresh as Second", "ps5 owner: names the PS5 user");
+        for (const char* name : {"connect", "options", "circle", "triangle", "r1", "search", "route:settings", "up"})
+            check(!model.action(name), "ps5 owner: other actions do nothing");
+        check(!model.TakePs5OwnerAnswer(), "ps5 owner: no answer yet");
+        check(model.action("cross") && model.TakePs5OwnerAnswer() == true && !model.TakePs5OwnerAnswer(), "ps5 owner: mine");
+        check(model.action("down") && model.action("cross") && model.TakePs5OwnerAnswer() == false, "ps5 owner: not mine");
+        check(model.action("down") && !model.action("down") && !model.state().quit_requested, "ps5 owner: the last row is Quit");
+        check(model.action("cross") && model.state().quit_requested && !model.TakePs5OwnerAnswer(), "ps5 owner: quits without an answer");
+    }
+    {
+        // Another PS5 user at the console: covered, no input, and back where it was when they leave again.
+        Simulation model({}, {}, ModelMode::Live);
+        model.UpdateAccount({AuthState::SignedIn, "123", "Synthetic account", {}, {}, true});
+        check(model.action("r1") && model.state().navigation.route == Route::Library, "ps5 switch: Library is open");
+        const auto route = model.state().navigation.route;
+        const auto focus = model.state().navigation.focus_key;
+        model.ShowPs5UserSwitch("Second");
+        check(model.view().title == "Opening Playden for Second…" && model.view().rows.empty(), "ps5 switch: only says what happens");
+        for (const char* name : {"cross", "circle", "down", "route:library", "options"}) (void)model.action(name);
+        // A store's answer meanwhile doesn't uncover it.
+        model.UpdateAccount({AuthState::SignedOut, {}, {}, {}, {}, true});
+        model.ShowPs5UserSwitch("Second");
+        check(model.view().title == "Opening Playden for Second…" && !model.state().quit_requested, "ps5 switch: takes no input");
+        model.EndPs5UserSwitch();
+        check(model.state().navigation.route == route && model.state().navigation.focus_key == focus &&
+                  !model.state().root_access_missing, "ps5 switch: back where it was");
+    }
+    {
+        // A game started from Home that was set up for somebody else starts once the model knows it.
+        Simulation model({}, {}, ModelMode::Live);
+        model.UpdateAccount({AuthState::SignedIn, "123", "Synthetic account", {}, {}, true});
+        const auto game = SteamId(42);
+        check(!model.PlayFromHome(game), "home start: waits for the library");
+        playden::homebrew::LibraryUpdate library;
+        library.games = {{game, "Synthetic game", {}, {}, {}}};
+        check(model.UpdateLibrary(library), "home start: the library is there");
+        check(!model.PlayFromHome(game), "home start: waits for the runtime");
+        playden::homebrew::LiveRuntimeGame runtime;
+        runtime.game_id = game;
+        runtime.ready = true;
+        model.UpdateRuntime(playden::homebrew::RuntimeState::Ready, {runtime});
+        check(model.PlayFromHome(game) && model.state().navigation.route == Route::Details &&
+                  model.TakeRuntimePlayRequests() == std::vector<playden::GameId>{game}, "home start: plays it");
+    }
+}
+
 void live_root_access_missing() {
     Simulation model({}, {}, ModelMode::Live);
     const std::string error = "native data grant failed (code 2); helper stage=request status=unavailable error=2";
@@ -5557,6 +5611,7 @@ void live_manage_queue_full(const std::filesystem::path& base) {
 
 int main() {
     live_root_access_missing();
+    live_ps5_users();
     live_startup_waits_before_the_welcome();
     live_download_telemetry();
     const auto base = std::filesystem::canonical(std::filesystem::temp_directory_path())

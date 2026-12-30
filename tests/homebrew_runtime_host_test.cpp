@@ -8733,6 +8733,193 @@ void EmulatorWaitingForAccountCatchesUp(const std::string& mode) {
   host.Shutdown();
 }
 
+// Several titles at once: the registry knows each by the ID in its request.
+void RegisterTitlesByTheirId(RuntimeHostConfig& config) {
+  auto registered = std::make_shared<std::set<std::string>>();
+  config.native.database = [registered](const std::string& title) {
+    if (!registered->count(title)) return TitleDatabaseObservation{TitleAvailability::kFree, {}};
+    return TitleDatabaseObservation{TitleAvailability::kOccupied,
+        InstalledTitleIdentity{title, "UP9000-" + title + "_00-PROSPEROWIN00001", "/user/app/" + title + "/sce_sys"}};
+  };
+  config.registry_transport = [registered](const std::string& route, const std::string& body) -> std::optional<std::string> {
+    if (route == "/api/v1/games/fakelib") return R"({"status":22,"error":"fakelib settings are only available for PS5 games"})";
+    if (route != "/api/v1/games") {
+      const auto at = body.find("FAKE78");
+      if (at != std::string::npos) registered->insert(body.substr(at, 9));
+      return R"({"status":0})";
+    }
+    std::string games;
+    for (const auto& title : *registered)
+      games += (games.empty() ? "" : ",") + std::string(R"({"title_id":")") + title +
+               R"(","installed":true,"managed":true,"source_available":true,"source_type":"folder","path":"/data/homebrew/)" + title + R"("})";
+    return R"({"status":0,"games":[)" + games + "]}";
+  };
+}
+
+// Two PS5 users share the installed games. Each title is set up for the one at the console before a start from Home could
+// use it: their own saves in a Steam and in a GOG game, and their own Steam account in the emulator.
+void Ps5UsersKeepTheirSavesAndAccounts() {
+  using playden::GameId;
+  constexpr Ps5UserId kFirst = 0x10a3b2c1, kSecond = 0x1f000002;
+  constexpr std::uint64_t kFirstSteam = 76561198000000001ull, kSecondSteam = 76561198000000002ull;
+  const auto gog = GameId::Gog(1900000001);
+  Fixture fixture;
+  GamesMove move;
+  const auto kit = AnyTitleKit(fixture.root / "kit");
+  unsigned uuids = 0;
+  auto base = MoveConfig(fixture, kit, &uuids, move);
+  base.steamworks_dir = (fs::path(g_runtime_dir) / "steamworks").string();
+  base.write_title_allow_list = [](const std::string&, std::string*) { return true; };
+  RegisterTitlesByTheirId(base);
+  base.settings_record = [](const GameId& game) -> std::optional<GameSettingsRecord> {
+    if (!game.steam_app()) return std::nullopt;
+    GameSettingsRecord saved;
+    saved.revision = 1;
+    saved.overrides = {{"steam_features", "emulate"}};
+    return saved;
+  };
+  std::mutex busy_mutex;
+  std::string busy_title;
+  base.native.activity = [&](const std::string& title) {
+    std::lock_guard<std::mutex> lock(busy_mutex);
+    return title == busy_title ? NativeActivity::kActive : NativeActivity::kStopped;
+  };
+  const auto key = [](std::uint64_t id) { return "account-" + std::to_string(id); };
+  AccountSaves steam_saves({}, {}, key), user_saves;
+  base.cloud_saves_root = "/data/playden-games/.playden-saves";
+  base.account_saves = &steam_saves;
+  base.account_key = key;
+  base.ps5_user_saves = &user_saves;
+  base.first_ps5_user = kFirst;
+  const auto config = [&](Ps5UserId user) {
+    auto config = base;
+    config.ps5_user = user;
+    config.ps5_save_slot = user == kFirst ? "ps5-first" : "ps5-" + Ps5UserText(user);
+    return config;
+  };
+  std::string pe(0x80 + 26, '\0');
+  pe[0] = 'M'; pe[1] = 'Z'; pe[0x3c] = 0x40; pe[0x40] = 'P'; pe[0x41] = 'E';
+  pe[0x44] = 0x64; pe[0x45] = static_cast<char>(0x86); pe[0x40 + 24] = 0x0b; pe[0x40 + 25] = 0x02;
+  const auto games = fixture.root / "data/playden-games";
+  Write(games / "4242/Bin/Game.exe", pe, 0644);
+  Write(games / "4242/Bin/steam_api64.dll", pe + std::string("\0SteamUser021\0", 14), 0644);
+  Write(games / "gog-1900000001/synthetic.exe", pe, 0644);
+  playden::installs::GogRecord gog_record;
+  gog_record.build_id = "1000000000000000101";
+  gog_record.products = {1900000001};
+  gog_record.language = "en-US";
+  gog_record.meta_id = std::string(32, 'a');
+  Write(games / "gog-1900000001" / playden::installs::kInstallRecordName,
+        playden::installs::FormatGogInstallRecord(gog, 4096, 2, "english", gog_record, {{"synthetic.exe", "", "", "Synthetic"}}),
+        0644);
+  std::string steam_title, gog_title;
+  fs::path steam_bottle, gog_bottle;
+  std::uint32_t number = 0;
+  const auto state = base.state_root;
+  const auto placed = [&](RuntimeHost& host, const TitleUser& steam, const TitleUser& other) {
+    for (int i = 0; i < 3000; ++i) {
+      if (ReadTitleUser(state, steam_title) == steam && ReadTitleUser(state, gog_title) == other) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    (void)host;
+    return false;
+  };
+  const auto account = [&] { return Read(games / "4242/Bin/steam_settings/configs.user.ini"); };
+  const std::string save = "drive_c/users/prospero/Saved Games/slot.sav";
+  {
+    // The games were made before PS5 users were told apart: no title says whose it is.
+    auto old = base;
+    old.first_ps5_user = kNoPs5User;
+    RuntimeHost host(old);
+    host.SetSteamAccount("first", kFirstSteam);
+    CHECK(host.Start());
+    CHECK(WaitFor(host, Started).kit_available);
+    RuntimePrepareRequest steam{4242, "/data/playden-games/4242", "internal", "Example Game"};
+    steam.launches = {{"", "", "Bin\\Game.exe", "", ""}};
+    host.Prepare(steam);
+    number = *host.RuntimeNumberFor(gog);
+    RuntimePrepareRequest other{number, "/data/playden-games/gog-1900000001", "internal", "Synthetic GOG game (GOG)"};
+    other.game = gog;
+    other.launches = {{"", "Synthetic", "synthetic.exe", "", ""}};
+    host.Prepare(other);
+    const auto ready = WaitFor(host, [&](const RuntimeSnapshot& s) {
+      return !s.refusals.empty() ||
+             (!s.preparing_app && s.installs.size() == 2 && s.installs[0].state == PreparationState::kReady &&
+              s.installs[1].state == PreparationState::kReady);
+    }, 60);
+    for (const auto& [app, why] : ready.refusals) std::fprintf(stderr, "Prepare refused %u: %s\n", app, why.c_str());
+    CHECK(ready.refusals.empty());
+    for (const auto& install : ready.installs) {
+      (install.game == gog ? gog_title : steam_title) = install.title_id;
+      (install.game == gog ? gog_bottle : steam_bottle) = fixture.root / fs::path(install.prefix_root).relative_path();
+    }
+    host.Shutdown();
+    CHECK(!ReadTitleUser(state, steam_title) && !ReadTitleUser(state, gog_title));
+  }
+  Write(steam_bottle / save, "first steam", 0644);
+  Write(gog_bottle / save, "first gog", 0644);
+
+  {
+    // Signed out, the second user can't play with the first one's Steam saves, and starts from Home go through Playden.
+    RuntimeHost host(config(kSecond));
+    CHECK(host.Start());
+    CHECK(WaitFor(host, Started).kit_available);
+    CHECK((ReadTitleUser(state, steam_title) == TitleUser{kFirst, ""}) && (ReadTitleUser(state, gog_title) == TitleUser{kFirst, ""}));
+    host.SetSteamAccount({}, 0);
+    host.PlaceTitles();
+    CHECK(placed(host, {kFirst, ""}, {kSecond, ""}));
+    host.Play(4242);
+    const auto refused = WaitFor(host, [](const RuntimeSnapshot& s) { return s.play_refusals.count(4242) != 0; }, 30);
+    CHECK(refused.play_refusals.at(4242).find("another PS5 user's saves") != std::string::npos);
+    CHECK(refused.play_refusals_for_player.count(4242) && Read(steam_bottle / save) == "first steam");
+    CHECK(!fs::exists(gog_bottle / save));
+
+    // Signed in, both games are theirs. One that runs waits, and is taken the next time.
+    {
+      std::lock_guard<std::mutex> lock(busy_mutex);
+      busy_title = steam_title;
+    }
+    host.SetSteamAccount("second", kSecondSteam);
+    host.PlaceTitles();
+    WaitFor(host, [](const RuntimeSnapshot& s) { return s.titles_to_place == 1; }, 30);
+    CHECK(Read(steam_bottle / save) == "first steam" && account().find("account_name=first\n") != std::string::npos);
+    {
+      std::lock_guard<std::mutex> lock(busy_mutex);
+      busy_title.clear();
+    }
+    host.PlaceTitles();
+    CHECK(placed(host, {kSecond, key(kSecondSteam)}, {kSecond, ""}));
+    CHECK(!fs::exists(steam_bottle / save) && account().find("account_name=second\n") != std::string::npos);
+    host.Shutdown();
+  }
+  Write(steam_bottle / save, "second steam", 0644);
+  Write(gog_bottle / save, "second gog", 0644);
+
+  {
+    // The first user again: everything is as they left it.
+    RuntimeHost host(config(kFirst));
+    CHECK(host.Start());
+    CHECK(WaitFor(host, Started).kit_available);
+    host.SetSteamAccount("first", kFirstSteam);
+    host.PlaceTitles();
+    CHECK(placed(host, {kFirst, key(kFirstSteam)}, {kFirst, ""}));
+    CHECK(Read(steam_bottle / save) == "first steam" && Read(gog_bottle / save) == "first gog");
+    CHECK(account().find("account_name=first\n") != std::string::npos);
+    host.Shutdown();
+  }
+  {
+    // Play alone does it too: the second user starts before the titles were looked at.
+    RuntimeHost host(config(kSecond));
+    CHECK(host.Start());
+    CHECK(WaitFor(host, Started).kit_available);
+    host.Play(number);
+    const auto played = WaitFor(host, [&](const RuntimeSnapshot& s) { return s.handoff_ready || s.play_refusals.count(number); }, 30);
+    CHECK(played.handoff_ready && host.Handoff());
+    CHECK(Read(gog_bottle / save) == "second gog" && (ReadTitleUser(state, gog_title) == TitleUser{kSecond, ""}));
+    host.Shutdown();
+  }
+}
+
 // A moved game whose publication can't be redone (here its saved settings are older than its
 // title's) is not prepared again behind the player's back: Play and Update refuse, name the
 // confirmed way out (Recreate bottle), and change nothing.
@@ -8964,26 +9151,7 @@ void DriveUpdateSkipsABusyGame() {
   unsigned uuids = 0;
   auto config = MoveConfig(fixture, kit, &uuids, move);
   config.write_title_allow_list = [](const std::string&, std::string*) { return true; };
-  // Two titles, so the registry knows each by the ID in its request.
-  auto registered = std::make_shared<std::set<std::string>>();
-  config.native.database = [registered](const std::string& title) {
-    if (!registered->count(title)) return TitleDatabaseObservation{TitleAvailability::kFree, {}};
-    return TitleDatabaseObservation{TitleAvailability::kOccupied,
-        InstalledTitleIdentity{title, "UP9000-" + title + "_00-PROSPEROWIN00001", "/user/app/" + title + "/sce_sys"}};
-  };
-  config.registry_transport = [registered](const std::string& route, const std::string& body) -> std::optional<std::string> {
-    if (route == "/api/v1/games/fakelib") return R"({"status":22,"error":"fakelib settings are only available for PS5 games"})";
-    if (route != "/api/v1/games") {
-      const auto at = body.find("FAKE78");
-      if (at != std::string::npos) registered->insert(body.substr(at, 9));
-      return R"({"status":0})";
-    }
-    std::string games;
-    for (const auto& title : *registered)
-      games += (games.empty() ? "" : ",") + std::string(R"({"title_id":")") + title +
-               R"(","installed":true,"managed":true,"source_available":true,"source_type":"folder","path":"/data/homebrew/)" + title + R"("})";
-    return R"({"status":0,"games":[)" + games + "]}";
-  };
+  RegisterTitlesByTheirId(config);
   std::vector<std::string> titles;
   auto busy = std::make_shared<std::string>();
   config.native.activity = [busy](const std::string& title) { return title == *busy ? NativeActivity::kActive : NativeActivity::kStopped; };
@@ -16416,6 +16584,7 @@ int main(int argc, char** argv) {
   MigrationRewritesInstallPathsAndRepublishes();
   MovedModdedGameRepublishesUnowned();
   MovedGameStartupKeepsSteamAccount();
+  Ps5UsersKeepTheirSavesAndAccounts();
   EmulatorWaitingForAccountCatchesUp("emulate");
   EmulatorWaitingForAccountCatchesUp("steamclient");
   StuckMovedGameOffersRecreateBottle();

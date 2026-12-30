@@ -1337,6 +1337,13 @@ struct State {
     bool playden_removed_complete = false;
     std::vector<std::string> playden_removed_notes;  // what stays and why: kept saves, a drive not connected
     bool removing_playden = false;  // live: Uninstall Playden is running
+    // Live, before anything else starts: the player says whether the Playden set up here is theirs (runtime/ps5_users.h).
+    bool ps5_owner_question = false;
+    std::string ps5_owner_account;  // the Steam account signed in there, when known
+    std::string ps5_user_name;      // the PS5 user who is asked, when known
+    // Live: another PS5 user is at the console, and Playden is about to open again as theirs (their name, or "another
+    // PS5 user").
+    std::string switching_ps5_user;
     LogState log_state = LogState::Ready;
     std::vector<std::string> log_lines;
     int log_offset = 0;
@@ -1680,6 +1687,15 @@ public:
     // Uninstall Playden (#868): the screen after it, with Quit to Home. `complete`: every file is gone (but
     // what `notes` says stays).
     void ShowPlaydenRemoved(bool complete, std::vector<std::string> notes);
+    // "Whose Playden is this?", in place of everything else: TakePs5OwnerAnswer has the answer, or the player quits.
+    void AskPs5Owner(const std::string& steam_account, const std::string& ps5_user);
+    std::optional<bool> TakePs5OwnerAnswer();
+    // Another PS5 user is at the console: nothing of this one's is shown and no input is taken until they are back.
+    void ShowPs5UserSwitch(const std::string& ps5_user);
+    void EndPs5UserSwitch();
+    // A game started from its Home screen tile that Playden had to set up for this PS5 user first: it starts as with
+    // Play. False while the library or the runtime doesn't list the game yet.
+    bool PlayFromHome(const GameId& game);
     // Uninstall Playden: running (the progress dialog), or stopped with `refusal` before removing anything final.
     void UpdatePlaydenRemoval(bool running, const std::string& refusal);
     // Uninstall Playden asked for (Settings › System › Uninstall Playden), keep_saves; taken once.
@@ -2404,6 +2420,8 @@ private:
     std::vector<LiveCompletedPreparation> prepared_dismissed_;
     std::optional<GameId> prepare_next_asked_;
     std::vector<GameId> pending_runtime_play_requests_;
+    std::optional<bool> ps5_owner_answer_;
+    std::optional<Navigation> before_ps5_user_switch_;
     std::optional<CloudRequest> cloud_delete_;  // a choice that deletes saves in Steam Cloud, waiting for its own confirmation
     bool confirm_cloud_delete(const CloudRequest& request);
     std::pair<std::string, bool> restore_version_;  // the older save chosen in the restore list: its id, and Cloud's or not
