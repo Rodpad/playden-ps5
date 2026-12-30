@@ -434,6 +434,14 @@ std::uint64_t CloudService::RemoveLocal(const CloudLocation& location) {
   return Queue(std::move(request), "Deleting saves…");
 }
 
+std::uint64_t CloudService::TakeCloud(const CloudLocation& location) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Request request;
+  request.kind = Kind::kTakeCloud;
+  request.location = location;
+  return Queue(std::move(request), "Downloading Cloud saves…");
+}
+
 void CloudService::Forget(const CloudLocation& location) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (stopping_ || !location.id.steam_app() || location.state_root.empty()) return;
@@ -694,6 +702,26 @@ void CloudService::Run() {
       }
     } else if (request.kind == Kind::kSync) {
       report = CheckAndApply(*session.value(), request.location, cancel_);
+    } else if (request.kind == Kind::kTakeCloud) {
+      // Only when Steam Cloud has saves to give and the list could be read: otherwise the saves here stay.
+      std::string message;
+      report = runner_.Check(*session.value(), request.location, cancel_);
+      const bool listed = report.state != CloudState::kFailed && report.state != CloudState::kUnsupported &&
+                          report.state != CloudState::kNeedsAccount && report.remote_files > 0;
+      if (listed && !runner_.RemoveLocal(request.location, &message)) {
+        report.state = CloudState::kFailed;
+        report.message = message;
+      } else if (listed) {
+        report = runner_.Check(*session.value(), request.location, cancel_);
+        if (report.state == CloudState::kSyncing && report.uploads == 0)
+          report = runner_.Apply(*session.value(), request.location, CloudResolution::kAutomatic, false, cancel_);
+        else if (report.state == CloudState::kSyncing)
+          report.state = CloudState::kWaiting;  // something would go up: never from here
+      } else if (report.state == CloudState::kSyncing) {
+        // Nothing in Steam Cloud to take: the saves here stay as they are.
+        report.state = CloudState::kWaiting;
+        report.message = "Steam Cloud has no saves of this game to download.";
+      }
     } else if (request.kind == Kind::kRemove) {
       std::string message;
       if (!runner_.RemoveLocal(request.location, &message)) {

@@ -198,6 +198,9 @@ class CloudService {
   void StopJob();
   // Deletes a game's saves on this device, then checks it again.
   std::uint64_t RemoveLocal(const CloudLocation& location);
+  // The player's own request, also with the game's Cloud saves off: the saves here are put aside (backed up) and Steam
+  // Cloud's are downloaded in their place. Nothing is uploaded.
+  std::uint64_t TakeCloud(const CloudLocation& location);
   // Asked on the worker just before a job checks a game: false when its saves must not move now
   // (its title runs). Such games are skipped and listed by TakeDeferred.
   void SetGate(std::function<bool(GameId)> may_move);
@@ -210,7 +213,7 @@ class CloudService {
   static constexpr std::size_t kMaxPending = 16;
 
  private:
-  enum class Kind { kSync, kResolve, kRestore, kJob, kRemove, kForget, kForgetBaseline, kOwner, kRestoreVersion };
+  enum class Kind { kSync, kResolve, kRestore, kJob, kRemove, kTakeCloud, kForget, kForgetBaseline, kOwner, kRestoreVersion };
   struct Request {
     Kind kind = Kind::kSync;
     CloudLocation location;

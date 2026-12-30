@@ -57,6 +57,7 @@ class Runner final : public CloudRunner {
   std::vector<GameId> checked;
   int check_delay_ms = 0;
   int removes = 0;
+  std::size_t remote_files = 0;  // what a check says Steam Cloud holds
   // Set: Check waits for the service to cancel it, then fails, as canceled or not.
   bool wait_for_cancel = false;
   bool fail_as_canceled = false;
@@ -96,6 +97,7 @@ class Runner final : public CloudRunner {
     report.state = next_check;
     report.message = "checked";
     report.downloads = 2;
+    report.remote_files = remote_files;
     return report;
   }
   CloudReport Apply(const StoredSession&, const CloudLocation&, CloudResolution resolution, bool confirm,
@@ -589,7 +591,34 @@ void UnownedSavesCanBeClaimed() {
   std::filesystem::remove_all(base);
 }
 
+// "Replace with Cloud saves": the saves here are put aside and the Cloud's downloaded, also for a game whose Cloud
+// saves are off, and only when Steam Cloud has saves to give.
+void TakeCloudDownloadsOverLocalSaves() {
+  Sessions sessions;
+  Runner runner;
+  CloudService service(runner, sessions);
+  CloudLocation game{SteamId(77), "/games/77", "/games/.playden-saves/77", "/bottle"};
+  game.check_only = true;
+  const auto settled = [](const CloudSnapshot& s) {
+    auto* r = Of(s, SteamId(77));
+    return r && r->state != CloudState::kSyncing && r->state != CloudState::kChecking;
+  };
+  // Nothing in Steam Cloud: the saves here are left alone.
+  CHECK(service.TakeCloud(game) != 0);
+  AwaitAt(__LINE__, service, settled);
+  {
+    std::lock_guard<std::mutex> lock(runner.mutex);
+    CHECK(runner.removes == 0 && runner.applies == 0);
+    runner.remote_files = 3;
+  }
+  CHECK(service.TakeCloud(game) != 0);
+  AwaitAt(__LINE__, service, [](const CloudSnapshot& s) { auto* r = Of(s, SteamId(77)); return r && r->state == CloudState::kSynced; });
+  std::lock_guard<std::mutex> lock(runner.mutex);
+  CHECK(runner.removes == 1 && runner.applies == 1 && runner.last_resolution == CloudResolution::kAutomatic);
+}
+
 int main() {
+  TakeCloudDownloadsOverLocalSaves();
   AccountsKeepTheirOwnSaves();
   UnownedSavesCanBeClaimed();
   SavesArePlacedWithoutSteam();

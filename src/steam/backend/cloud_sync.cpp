@@ -900,11 +900,22 @@ CloudPlan CloudSync::Check(const StoredSession& session, const GameSaveLocation&
   // The first time this console would replace Cloud saves, it asks: right after Cloud saves were
   // downloaded, a game that did not find them writes fresh ones, which would otherwise go up over
   // the account's progress (#69). Every upload of that sync becomes part of the one choice.
+  //
+  // Not when the save is plainly the one the game was given, played on: the saves are this account's own
+  // (GameSaveLocation::owned), this console held exactly the Cloud's copy at the last sync, and the new one is no
+  // fresh start (under half the size). Asking then, after every session, kept the saves from ever going up: with
+  // "Use Cloud saves" the question came back each time. The Cloud copy an upload replaces is kept either way.
   if (!baseline.uploaded && !restored) {
     bool replaces = false;
-    for (const auto& decision : plan.decisions)
-      if (decision.action == Action::kUpload && decision.remote_fact.present && !SameContent(decision.local_fact, decision.remote_fact))
-        replaces = true;
+    for (const auto& decision : plan.decisions) {
+      if (decision.action != Action::kUpload || !decision.remote_fact.present || SameContent(decision.local_fact, decision.remote_fact))
+        continue;
+      const auto known = baseline.files.find(Lower(decision.remote_name));
+      const bool played_on = trusted && location.owned && known != baseline.files.end() &&
+                             SameContent(known->second, decision.remote_fact) &&
+                             decision.local_fact.size >= decision.remote_fact.size / 2;
+      if (!played_on) replaces = true;
+    }
     if (replaces) {
       plan.first_overwrite = true;
       for (auto& decision : plan.decisions)

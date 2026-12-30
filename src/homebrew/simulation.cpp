@@ -1069,7 +1069,7 @@ std::string action_label(const std::string& key) {
         {"cloud-confirm-account-all", "Upload all"},
         {"cloud-owner-mine", "They're mine"}, {"cloud-owner-other", "Someone else's"}, {"play-without-sync", "Play anyway"},
         {"cloud-retry", "Try again"}, {"saves-version-confirm", "Restore"}, {"cloud-delete-confirm", "Delete from Steam Cloud"},
-        {"saves-delete-confirm", "Delete saves"}, {"manage-saves", "Manage saves"}, {"saves-leftover-confirm", "Remove"}, {"saves-quit-anyway", "Play without syncing"},
+        {"saves-delete-confirm", "Delete saves"}, {"saves-take-cloud-confirm", "Replace with Cloud saves"}, {"manage-saves", "Manage saves"}, {"saves-leftover-confirm", "Remove"}, {"saves-quit-anyway", "Play without syncing"},
         {"install-confirm", "Install"}, {"install-version", "Version"}, {"install-language", "Language"}, {"install-dlc", "DLC"}, {"install-dlc-all", "All DLC"}, {"install-dlc-done", "Done"}, {"manage-dlc", "Manage DLC…"}, {"change-language", "Language…"}, {"manage-dlc-apply", "Apply changes"}, {"workshop-items", "Workshop items…"}, {"workshop-apply", "Apply changes"}, {"workshop-retry", "Try again"}, {"heading-manage-dlc-installed", "Installed"}, {"heading-manage-dlc-other", "Not installed"}, {"heading-dlc-included", "Included"}, {"heading-dlc-optional", "Optional"}, {"update-confirm", "Download and install"}, {"storage-picker", "Change storage…"},
         {"value-edit", "Edit…"}, {"value-reset", "Reset to recipe"}, {"override-add", "Add an override…"},
         {"unlock-setting", "Change anyway"}, {"export-recipe", "Export as file"}, {"share-recipe", "Share recipe"},
@@ -12106,6 +12106,10 @@ void Simulation::rebuild_view() {
             add("saves-leftover", "Remove leftover data…", format_bytes(kept->bytes) + " with saves").dangerous = true;
         } else if (here && status != CloudStatus::Unsupported && status != CloudStatus::None && !(cloud && cloud->owner_unknown)) {
             // Not while nobody is known to own them: they are answered for first, and put away rather than deleted.
+            // Back to what Steam Cloud holds, whatever was played here since: also with Enable Cloud Saves off, for a
+            // save kept as a fixed starting point.
+            if (cloud && cloud->remote_files > 0 && status != CloudStatus::Conflict && status != CloudStatus::NeedsAccount)
+                add("saves-take-cloud", "Replace with Cloud saves…", "this console's are kept as a copy");
             add("saves-delete", "Delete saves on this console…", "Cloud keeps its copy").dangerous = true;
         }
         if (view_.rows.empty()) row("saves-nothing", RowKind::Status, "Nothing to do", "").enabled = false;
@@ -14698,6 +14702,19 @@ void Simulation::activate() {
                                      : "Steam Cloud has no copy. These saves will be gone for good.");
             open_modal(std::move(confirm));
         }
+    } else if (live() && action_name == "saves-take-cloud") {
+        const auto id = state_.navigation.save_id;
+        const auto* game = find_game(state_, id);
+        ModalEntry confirm{"confirmation", "Replace with Cloud saves?", state_.navigation.focus_key,
+                           {"cancel", "saves-take-cloud-confirm"}, 0, true};
+        confirm.body = "The saves of " + (game ? game->title : std::string("this game")) + " on this console are put aside, and the ones "
+                       "in Steam Cloud are downloaded in their place. Nothing is uploaded. The saves put aside are kept as a copy "
+                       "(Restore an older save).";
+        open_modal(std::move(confirm));
+    } else if (live() && action_name == "saves-take-cloud-confirm") {
+        const auto id = state_.navigation.save_id;
+        close_modal();
+        if (id.valid()) pending_cloud_requests_.push_back({CloudRequestKind::TakeCloud, id});
     } else if (live() && (action_name == "saves-delete-confirm" || action_name == "saves-leftover-confirm")) {
         const auto id = state_.navigation.save_id;
         close_modal();

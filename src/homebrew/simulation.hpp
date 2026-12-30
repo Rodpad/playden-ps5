@@ -740,7 +740,8 @@ struct LiveSavesJob {
 // uninstalled game's kept data with its sync state. QuickCheck, SyncAll and StopJob are the Saves
 // tab's (game_id 0).
 enum class CloudRequestKind { Sync, UseLocal, UseCloud, ConfirmAccount, RemoveLocal, RemoveLeftover, QuickCheck, SyncAll, StopJob,
-                              OwnerMine, OwnerNotMine, RestoreVersion, EnableCloud, DisableCloud };
+                              OwnerMine, OwnerNotMine, RestoreVersion, EnableCloud, DisableCloud,
+                              TakeCloud };  // TakeCloud: the saves here are put aside (kept as a copy) and Steam Cloud's are downloaded
 struct CloudRequest {
     CloudRequestKind kind = CloudRequestKind::Sync;
     GameId game_id;

@@ -3991,6 +3991,18 @@ void live_saves_tab() {
     check(requests.size() == 1 && requests[0].kind == CloudRequestKind::EnableCloud, "and back on");
     model.UpdateCloudOff({});
 
+    // Replace with Cloud saves: asked for, confirmed, and sent as its own request; nothing is sent before.
+    model.UpdateCloud({{SteamId(43), CloudStatus::Synced, "In step", 2, 3, 2'048, 4'096}});
+    check(saves_row(model, "saves-take-cloud") != nullptr, "a game with Cloud saves offers to take them again");
+    activate(model, "saves-take-cloud");
+    check(model.TakeCloudRequests().empty() && has_row(model, "saves-take-cloud-confirm"), "taking the Cloud saves asks first");
+    activate(model, "saves-take-cloud-confirm");
+    requests = model.TakeCloudRequests();
+    check(requests.size() == 1 && requests[0].kind == CloudRequestKind::TakeCloud && requests[0].game_id == SteamId(43),
+          "the confirmed request goes to the service");
+    model.UpdateCloud({{SteamId(43), CloudStatus::Synced, "In step"}});
+    check(saves_row(model, "saves-take-cloud") == nullptr, "nothing in Steam Cloud, nothing to take");
+
     // Restore an older save: pick a copy, confirm, and the service gets which.
     {
         LiveCloudGame kept{SteamId(43), CloudStatus::Synced, "In step"};

@@ -996,6 +996,7 @@ void Controller::TickCloud() {
       case CloudRequestKind::UseCloud: serial = cloud_->Resolve(*location, steam::CloudResolution::kUseCloud, true); break;
       case CloudRequestKind::ConfirmAccount: serial = cloud_->Resolve(*location, steam::CloudResolution::kAutomatic, true); break;
       case CloudRequestKind::RemoveLocal: serial = cloud_->RemoveLocal(*location); break;
+      case CloudRequestKind::TakeCloud: serial = cloud_->TakeCloud(*location); break;
       default: break;
     }
     if (const auto owed = owed_sync_.find(request.game_id); owed != owed_sync_.end() && request.kind == CloudRequestKind::Sync) {

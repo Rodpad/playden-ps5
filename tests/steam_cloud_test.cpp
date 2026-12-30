@@ -1135,6 +1135,34 @@ void OwnedSavesNeedNoConfirmation() {
   CHECK(!CloudSync::IndexedFiles(test.location, (test.base / "elsewhere").string()));
 }
 
+// Play on the saves Steam Cloud gave this console, and they go up after the session without a question, also the first
+// time. On the console they never did: the first-upload question came back after every session, "Use Cloud saves"
+// threw the session away, and nothing was uploaded. A fresh start over Cloud progress still asks (#69).
+void PlayedOnSavesUploadWithoutAsking() {
+  const std::string folder = SaveFixture::kFolder;
+  const std::string progress(400, 'p');
+  for (const bool fresh : {false, true}) {
+    SaveFixture test(fresh ? "played-fresh" : "played-on");
+    FakeCloud cloud;
+    cloud.files[folder + "slot.sav"] = {Bytes(progress), 1'000, false};
+    CloudSync sync(cloud.Hooks());
+    test.location.owned = true;
+    auto plan = sync.Check(test.session, test.location, test.cancel);
+    CHECK(plan.status == PlanStatus::kReady && plan.downloads == 1);
+    CHECK(sync.Apply(test.session, test.location, plan, Resolution::kAutomatic, false, test.cancel).ok);
+    WriteText(test.docs / "slot.sav", fresh ? std::string("new game") : progress + " and an hour more");
+    plan = sync.Check(test.session, test.location, test.cancel);
+    if (fresh) {
+      CHECK(plan.status == PlanStatus::kConflict && plan.first_overwrite);
+      continue;
+    }
+    CHECK(plan.status == PlanStatus::kReady && plan.uploads == 1 && !plan.first_overwrite);
+    const auto outcome = sync.Apply(test.session, test.location, plan, Resolution::kAutomatic, false, test.cancel);
+    CHECK(outcome.ok && outcome.uploaded == 1);
+    CHECK(cloud.files.at(folder + "slot.sav").data == Bytes(progress + " and an hour more"));
+  }
+}
+
 // #1541: a save Playden can't sync is left alone on both sides, and the others still sync. Taken for missing, the
 // Cloud's copy would replace the one here.
 void SavesLeftOutStayAsTheyAre() {
@@ -1866,6 +1894,7 @@ int main() {
   EmptySavesAreAsked();
   OlderSavesComeBack();
   OwnedSavesNeedNoConfirmation();
+  PlayedOnSavesUploadWithoutAsking();
   SavesLeftOutStayAsTheyAre();
   ChangedSavesAreNotReplaced();
   AmbiguousNamesStillSeeTheLocalSave();
