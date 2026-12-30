@@ -26,13 +26,13 @@
     "source": "tools/title-remover/main.c; build with scripts/build-title-remover.sh (reproducible; sent by Playden to the payload loader on 127.0.0.1:9021)"
   },
   "usb_ethernet": {
-    "sha256": "3735c6c96fc01c267d60b738f78188212d4664ee0ce79688d61b5267f0a56ee1",
+    "sha256": "eea360d323749adc4e3797ee3ebd54b73a7c9991d82ee49876cae8b19440ed67",
     "payload_sdk": "ps5_payload_sdk",
     "lwip_revision": "77dcd25a72509eb83f72b033d219b1d40cd8eb95",
     "source": "tools/usb-ethernet with the third_party/lwip submodule (https://github.com/lwip-tcpip/lwip.git at lwip_revision); build with scripts/build-usb-ethernet.sh (reproducible; sent by Playden to the payload loader on 127.0.0.1:9021 while Settings > Downloads > USB ethernet adapter is on)"
   },
   "home_guard": {
-    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "sha256": "b9acaeb3742acdbbfb5527e5fa04b882c2641b6d3441734828cb45819ff7ec44",
     "payload_sdk": "ps5_payload_sdk",
     "source": "tools/home-guard/main.c; build with scripts/build-home-guard.sh (reproducible; sent by Playden to the payload loader on 127.0.0.1:9021 when it starts and none runs yet)"
   },
