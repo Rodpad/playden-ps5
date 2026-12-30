@@ -314,14 +314,15 @@ struct LivePublisher {
     bool operator==(const LivePublisher&) const = default;
 };
 // The phone sign-in screen, from its one-time page (runtime/phone_relay.h).
-enum class PublisherSignInState { Idle, Starting, Waiting, Connected, Checking, SignedIn, Refused, Expired, NoNetwork, Failed };
+// GettingPack: the publisher's pack, which has the page, is still being downloaded or loaded.
+enum class PublisherSignInState { Idle, Starting, GettingPack, Waiting, Connected, Checking, SignedIn, Refused, Expired, NoNetwork, Failed };
 struct LivePublisherSignIn {
     std::string slug;
     PublisherSignInState state = PublisherSignInState::Idle;
     std::string address;          // the page, shown as a QR code and typed from the screen
     std::int64_t expires_at = 0;  // Unix time the code stops working
     std::string display;          // SignedIn: the account's name
-    std::string message;          // Refused and Failed: why
+    std::string message;          // Refused and Failed: why; GettingPack: what Playden is doing
     bool operator==(const LivePublisherSignIn&) const = default;
 };
 struct LivePublishers {
@@ -395,6 +396,9 @@ struct LiveRuntimeGame {
     // Its setup stopped before Ready and left a PS5 title or bottle made with an earlier kit: Try again
     // can't finish it, Recreate bottle does (RuntimeInstallView::setup_other_kit).
     bool setup_other_kit = false;
+    // Its PS5 title was deleted outside Playden (RuntimeInstallView::title_missing): Recreate bottle makes it again.
+    bool title_missing = false;
+    bool needs_recreate() const { return setup_other_kit || title_missing; }
     // A move stopped part way: "Needs repair", but only Play finishes it.
     bool moving = false;
     // Has a prepared title (Ready, perhaps with an update or repair to make): its Game

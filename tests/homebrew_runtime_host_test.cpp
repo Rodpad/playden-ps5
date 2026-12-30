@@ -1,5 +1,6 @@
 #include "open_modes_walk.h"
 #include "homebrew/runtime_host.hpp"
+#include "runtime/game_probe.h"
 #include "runtime/publisher_runtime.h"
 #include "tzst_fixture.h"
 #include "gog/dependencies.h"
@@ -7,6 +8,7 @@
 #include "runtime_host_fixture.h"
 #include "steam_stub_fixture.h"
 #include "msi_fixture.h"
+#include "ea_touchup_data_builder.h"
 #include "stored_zip.h"
 #include "runtime/steam_client_install.h"
 #include "platform/managed_directory.h"
@@ -1523,6 +1525,106 @@ void SetupFromAnEarlierKitAsksForRecreate() {
   host.Shutdown();
 }
 
+// A Ready game whose PS5 title was deleted outside Playden (#1584). Update and Repair both read the title's folder, so
+// they failed the same way on every try, under any kit. The snapshot says the title is gone, Prepare and maintenance
+// refuse with the way out and change nothing, and Recreate bottle (remove, then prepare) makes it again with the saves.
+void DeletedTitleAsksForRecreate() {
+  Fixture fixture;
+  auto config = fixture.Config();
+  config.host_namespace_prefix = fixture.root;
+  config.package_paths.console_data_root = "/data";
+  config.package_paths.host_data_root = fixture.root / "data";
+  config.package_operations.hash_file = HashArtifactFile;
+  config.package_operations.hash_bytes = HashArtifactBytes;
+  config.package_operations.free_space_unverifiable = true;
+  config.package_operations.validate_bottle = [](const fs::path& bottle) {
+    return fs::is_regular_file(bottle / "system.reg") && fs::is_regular_file(bottle / "user.reg");
+  };
+  unsigned uuids = 0;
+  config.uuid = [&uuids]() -> std::optional<std::string> {
+    ++uuids; return std::string("00000000-0000-4000-8000-0000000000") + (uuids < 10 ? "0" : "") + std::to_string(uuids);
+  };
+  config.unix_time = [] { return std::int64_t{1760000000}; };
+  config.removal_confirm_polls = 3;
+  config.removal_poll_interval = std::chrono::milliseconds(1);
+  unsigned unregistered = 0;
+  config.unregister_title = [&unregistered](const std::string&, const std::string&) {
+    ++unregistered;
+    return TitleRemoverResult{true, 0, "answered"};
+  };
+  Write(fixture.root / "data/homebrew/FAKE77031/games/220/hl2.exe", "existing-game", 0644);
+  auto kit = SyntheticKit(fixture.root / "kit");
+  kit.capabilities.push_back(kKitPublicationOpenModes);
+  std::sort(kit.capabilities.begin(), kit.capabilities.end());
+  auto saved = std::make_shared<std::atomic<std::uint64_t>>(0);
+  config.settings_record = [saved](const playden::GameId&) -> std::optional<GameSettingsRecord> {
+    GameSettingsRecord record;
+    record.revision = *saved;
+    return record;
+  };
+  config.admit_kit = [kit](std::string*) { return std::optional<RuntimeKit>(kit); };
+  const auto prepare = [](RuntimeHost& host) {
+    const auto before = host.Snapshot().prepares_handled;
+    host.Prepare(Hl2());
+    return WaitFor(host, [before](const RuntimeSnapshot& s) { return !s.preparing_app && s.prepares_handled > before; }, 60);
+  };
+  std::optional<RuntimeHost> first(std::in_place, config);
+  RuntimeHost& host = *first;
+  CHECK(host.Start());
+  WaitFor(host, Started);
+  const auto ready = prepare(host);
+  CHECK(ready.installs.size() == 1 && ready.installs[0].state == PreparationState::kReady && !ready.installs[0].title_missing);
+  const auto title = fixture.root / "data/homebrew" / ready.installs[0].title_id;
+  const auto save = fixture.root / "data/playden/games/steam-220/library/prefixes/game/drive_c/users/steamuser/save.dat";
+  Write(save, "player-save", 0600);
+  const auto bottle_open = [&fixture] {
+    struct stat info{};
+    return lstat((fixture.root / "data/playden/games/steam-220").c_str(), &info) == 0 && (info.st_mode & 07777) == 0777;
+  };
+  CHECK(bottle_open());
+
+  // The folder goes and the console no longer lists the title. The kit stays the same.
+  fs::remove_all(title);
+  fixture.registered = false; fixture.submitted = false;
+  const auto records_before = Read(fixture.root / "data/runtime-state/installs.json");
+  const auto refused = prepare(host);
+  CHECK(refused.refusals.count(220) && refused.refusals.at(220).find("was deleted") != std::string::npos &&
+        refused.refusals.at(220).find("Recreate bottle") != std::string::npos);
+  CHECK(refused.installs.size() == 1 && refused.installs[0].title_missing);
+  for (const auto action : {RuntimeMaintenance::kRepair, RuntimeMaintenance::kApplySettings}) {
+    host.Maintain(220, action);
+    const auto kept = WaitFor(host, [action](const RuntimeSnapshot& s) {
+      const auto found = s.maintenance.find(220);
+      return found != s.maintenance.end() && found->second.action == action && !found->second.running;
+    }, 30);
+    CHECK(!kept.maintenance.at(220).ok && kept.maintenance.at(220).message.find("Recreate bottle") != std::string::npos);
+  }
+  // Nothing was journaled or put back, and the bottle is still open to FTP.
+  CHECK(Read(fixture.root / "data/runtime-state/installs.json") == records_before && !fs::exists(title) && bottle_open());
+  host.Shutdown();
+
+  // Settings saved since are published when Playden starts: not for this game, whose journal could never finish.
+  *saved = 1;
+  RuntimeHost again(config);
+  CHECK(again.Start());
+  const auto started = WaitFor(again, Started);
+  CHECK(started.installs.size() == 1 && started.installs[0].title_missing && !started.installs[0].recovery_pending);
+  CHECK(Read(fixture.root / "data/runtime-state/installs.json") == records_before && !fs::exists(title) && bottle_open());
+
+  // Recreate bottle: the normal removal has no title left to retire, then the game is prepared again.
+  fixture.registers = false;  // the console doesn't list the title, so nothing is unregistered
+  const auto removals = again.Snapshot().removals_handled;
+  again.Remove(220, false);
+  const auto removed = WaitFor(again, [removals](const RuntimeSnapshot& s) { return s.removals_handled > removals; }, 30);
+  CHECK(!removed.removal_failures.count(220) && removed.installs.empty() && unregistered == 0);
+  fixture.registers = true; fixture.submitted = false;
+  const auto done = prepare(again);
+  CHECK(!done.refusals.count(220) && done.installs.size() == 1 && done.installs[0].state == PreparationState::kReady);
+  CHECK(done.installs[0].title_current && !done.installs[0].title_missing);
+  CHECK(Read(save) == "player-save");
+  again.Shutdown();
+}
+
 // A game run that leaves the bottle registry wider than admission accepts
 // (Wine saving with umask 0) is reported at startup, and Prepare repairs it.
 void RepairsBottleRegistryModes() {
@@ -2225,13 +2327,13 @@ void PreparesGameWithoutShippedRecipe() {
   Write(game / "Bin/steam_api64.dll", own_api, 0644);
   // 4270 was turned off at install: the game isn't told about it. Its Cloud saves go in a LocalLow folder (#714).
   Write(game / ".playden-steam", "depots=4243\ndlc=4250\nnodlc=4270\nsave=AppData/LocalLow/Studio/Example Game/Saves\n", 0644);
-  // A Steam Input map whose right stick moves the mouse: the emulator can't drive it.
+  // A Steam Input map whose right stick is in a mode the emulator does not have.
   Write(game / "Input/steam_input_manifest.vdf",
         "\"Action Manifest\" { \"configurations\" { \"controller_xboxone\" { \"0\" { \"path\" \"xbox.vdf\" } } } }\n", 0644);
   Write(game / "Input/xbox.vdf",
         "\"controller_mappings\" { \"actions\" { \"drive\" { } }\n"
         "\"group\" { \"id\" \"0\" \"mode\" \"joystick_move\" \"gameactions\" { \"drive\" \"steer\" } }\n"
-        "\"group\" { \"id\" \"1\" \"mode\" \"joystick_mouse\" \"gameactions\" { \"drive\" \"look\" } }\n"
+        "\"group\" { \"id\" \"1\" \"mode\" \"flickstick\" \"gameactions\" { \"drive\" \"look\" } }\n"
         "\"preset\" { \"id\" \"0\" \"name\" \"drive\" \"group_source_bindings\" { \"0\" \"joystick active\" \"1\" "
         "\"right_joystick active\" } } }\n",
         0644);
@@ -2284,14 +2386,17 @@ void PreparesGameWithoutShippedRecipe() {
     session.login_id = 5;
     return session;
   };
-  // The configuration the game's developer published on Steam (#1500): asked only for a game that ships no manifest.
+  // What Steam says about the game's layout: the configuration its developer published (#1500), or its manifest's path.
+  std::string steam_input_manifest;
   std::vector<std::pair<std::uint32_t, std::uint64_t>> steam_input_asked;
-  config.steam_input_config = [&steam_input_asked](std::uint32_t app, const OnlineSession& session,
+  config.steam_input_config = [&steam_input_asked, &steam_input_manifest](std::uint32_t app, const OnlineSession& session,
                                                    const std::atomic<bool>&,
                                                    std::string* detail) -> std::optional<SteamInputConfigCache> {
     steam_input_asked.emplace_back(app, session.steam_id);
     *detail = "bytes=1";
     SteamInputConfigCache cache;
+    cache.manifest_path = steam_input_manifest;
+    if (!cache.manifest_path.empty()) return cache;
     cache.published_file_id = 2249297099ull;
     cache.controller_type = "controller_xboxone";
     cache.text = "\"controller_mappings\" { \"actions\" { \"walk\" { } }\n"
@@ -2554,7 +2659,7 @@ void PreparesGameWithoutShippedRecipe() {
   host.Play(4242);
   WaitFor(host, [](const RuntimeSnapshot& s) { return s.handoff_ready; }, 30);
   CHECK(Read(game / "Bin/steam_settings/controller/drive.txt") == "steer=LJOY=joystick_move\n");
-  CHECK(logged("steamworks app=4242 steam input action sets=1 source=game lost=1 kept=settings"));
+  CHECK(logged("steamworks app=4242 steam input action sets=1 source=game lost=1 kept=settings xinput=shown"));
   CHECK(host.Handoff());
   const auto second = launches.back().second[0].substr(std::strlen("session="));
   auto second_record = [&](const std::string& phase) {
@@ -2565,9 +2670,9 @@ void PreparesGameWithoutShippedRecipe() {
   WaitFor(host, [](const RuntimeSnapshot& s) { return s.launch && s.launch->state == LaunchState::kRunning; }, 30);
   Write(sessions / (second + ".json"), second_record("exited"), 0600);
   WaitFor(host, [](const RuntimeSnapshot& s) { return s.launch && s.launch->state == LaunchState::kExited; }, 30);
-  // The game shipped a manifest, so Steam was never asked. Without one, Play takes the configuration its developer
-  // published on Steam, once, and keeps it beside the game; the next Play reads it from there (#1500).
-  CHECK(steam_input_asked.empty());
+  // Steam was asked once about the game's layout, and the manifest the game ships won. Without one, Play takes the
+  // configuration its developer published on Steam, kept beside the game (#1500).
+  CHECK(steam_input_asked.size() == 1);
   const auto manifest_text = Read(game / "Input/steam_input_manifest.vdf");
   fs::remove(game / "Input/steam_input_manifest.vdf");
   saved_settings.clear();
@@ -2589,13 +2694,13 @@ void PreparesGameWithoutShippedRecipe() {
     CHECK(Read(game / "Bin/steam_settings/controller/walk.txt") == "move=LJOY=joystick_move\n");
     CHECK(!fs::exists(game / "Bin/steam_settings/controller/drive.txt"));
     // The emulator tells the game it has a PlayStation pad: PS4 for a game on SteamInput001 or the older interfaces.
-    CHECK(Read(game / "Bin/steam_settings/configs.app.ini").find("\n[app::controller]\ntype=PS4\n") != std::string::npos);
+    CHECK(Read(game / "Bin/steam_settings/configs.app.ini").find("\n[app::controller]\ntype=PS4\nhide_xinput=1\n") != std::string::npos);
     CHECK(steam_input_asked.size() == 1 &&
           steam_input_asked[0] == std::make_pair(std::uint32_t{4242}, std::uint64_t{76561198000000001ull}));
     run_to_exit();
   }
   CHECK(logged("steamworks app=4242 steam input config from steam: file=2249297099 type=controller_xboxone bytes=1"));
-  CHECK(logged("steamworks app=4242 steam input action sets=1 source=steam"));
+  CHECK(logged("steamworks app=4242 steam input action sets=1 source=steam xinput=hidden"));
   // With a Steam Input controller the game's own SDL doesn't also see the pad, or each press would come twice (#1523).
   const auto pad_reg = fixture.root / "data/playden/games/steam-4242/library/prefixes/game/user.reg";
   const std::string hidden_pad = "\"SDL_GAMECONTROLLER_IGNORE_DEVICES\"=\"0x045e/0x028e\"";
@@ -2603,7 +2708,26 @@ void PreparesGameWithoutShippedRecipe() {
   CHECK(logged("steamworks app=4242 steam input pad hidden from sdl"));
   const auto kept_config = ReadSteamInputConfigCache(game.string());
   CHECK(kept_config && kept_config->published_file_id == 2249297099ull && kept_config->text.find("walk") != std::string::npos);
-  Write(game / "Input/steam_input_manifest.vdf", manifest_text, 0644);
+  // Kept from before Playden asked for the manifest's path: asked again. Two manifests the install holds say nothing
+  // about which is the game's; the path from Steam does, and it wins over the kept configuration.
+  Write(game / "Input/action_manifest_a.vdf", manifest_text, 0644);
+  Write(game / "Input/action_manifest_b.vdf",
+        "\"Action Manifest\" { \"configurations\" { \"controller_xboxone\" { \"0\" { \"path\" \"b.vdf\" } } } }\n", 0644);
+  Write(game / "Input/b.vdf", kept_config ? kept_config->text : std::string(), 0644);
+  Write(game / kSteamInputConfigFile, "playden-steam-input 1 2249297099 controller_xboxone " + std::to_string(std::time(nullptr)) +
+        "\n" + (kept_config ? kept_config->text : std::string()), 0644);
+  steam_input_manifest = "input/ACTION_MANIFEST_A.vdf";
+  saved_settings = {{"steam_input", "on"}};
+  host.Play(4242);
+  WaitFor(host, [](const RuntimeSnapshot& s) { return s.handoff_ready; }, 30);
+  CHECK(steam_input_asked.size() == 2);
+  CHECK(logged("steamworks app=4242 steam input config from steam: manifest=input/ACTION_MANIFEST_A.vdf"));
+  CHECK(fs::exists(game / "Bin/steam_settings/controller/drive.txt") && !fs::exists(game / "Bin/steam_settings/controller/walk.txt"));
+  // What was kept stays, for an install that doesn't have the manifest Steam names.
+  const auto with_path = ReadSteamInputConfigCache(game.string());
+  CHECK(with_path && with_path->manifest_path == steam_input_manifest && with_path->published_file_id == 2249297099ull &&
+        with_path->text == kept_config->text);
+  run_to_exit();
   saved_settings = {{"steam_input", "off"}};
   host.Play(4242);
   WaitFor(host, [](const RuntimeSnapshot& s) { return s.handoff_ready; }, 30);
@@ -3426,8 +3550,36 @@ void UpdatedFilesSetUpTheLaunchAgain() {
   // Play goes ahead now.
   host.Play(4243);
   CHECK(WaitFor(host, [](const RuntimeSnapshot& s) { return s.handoff_ready; }, 30).handoff_ready);
-  CHECK(host.Handoff());
   host.Shutdown();
+
+  // A Playden update ships a recipe for the game: it keeps the generated one it was set up with, and its next update
+  // still sets the launch up again instead of asking for a new bottle.
+  const auto runtime = fixture.root / "runtime-update";
+  Write(runtime / "presets.json", Read(fs::path(g_runtime_dir) / "presets.json"), 0644);
+  for (const auto& entry : fs::directory_iterator(fs::path(g_runtime_dir) / "input"))
+    Write(runtime / "input" / entry.path().filename(), Read(entry.path()), 0644);
+  Write(runtime / "recipes/steam-4243-shipped-v1.json", R"({
+  "recipe_id": "steam-4243-shipped-v1", "recipe_version": 1, "app_id": 4243, "name": "Updated Game",
+  "launch_entries": [{"id": "launch-1", "label": "Updated Game", "executable": "Bin/Game2.exe"}],
+  "architecture": "pe64", "runtime": "wine-wow64", "prefix": "game", "graphics": "dxvk"
+})", 0644);
+  Write(runtime / "recipes/recipes.lst", "steam-4243-shipped-v1.json\n", 0644);
+  auto updated = config;
+  updated.runtime_dir = runtime.string();
+  updated.steamworks_dir = (fs::path(g_runtime_dir) / "steamworks").string();
+  Write(marker, "v1\n", 0644);
+  RuntimeHost shipped(updated);
+  CHECK(shipped.Start());
+  const auto started = WaitFor(shipped, Started);
+  CHECK(started.installs.size() == 1 && started.installs[0].files_changed);
+  const auto recipe_id = started.installs[0].recipe_id;
+  const auto handled = started.prepares_handled;
+  shipped.Prepare(request);
+  done = WaitFor(shipped, [handled](const RuntimeSnapshot& s) { return s.prepares_handled > handled && !s.preparing_app; }, 60);
+  if (done.refusals.count(4243)) std::fprintf(stderr, "Shipped refresh refused: %s\n", done.refusals.at(4243).c_str());
+  CHECK(!done.refusals.count(4243) && !done.installs[0].files_changed && !fs::exists(marker));
+  CHECK(done.installs[0].recipe_id == recipe_id && done.installs[0].launch_path == "Tool.exe");
+  shipped.Shutdown();
 }
 
 // Run launcher or setup: Play with a program from the game folder publishes it, with the Mouse preset, for one start. The
@@ -7519,6 +7671,123 @@ void UnchartedSavedGpuIdFollowsPublishedConfig() {
   host.Shutdown();
 }
 
+// Euro Truck Simulator 2 saves in each of the player's profiles which controller drives the truck, and offers its own
+// one only while no Steam Input controller is there: a profile from before Playden gave it the game's layout has to
+// follow, or nothing answers in the truck. Back on the game's own support, it follows back. American Truck Simulator,
+// whose profiles haven't been tried, stays on its own support with Automatic.
+void TruckProfileFollowsSteamInput(std::uint32_t app, bool automatic_gives_layout) {
+  Fixture fixture;
+  auto config = fixture.Config();
+  config.host_namespace_prefix = fixture.root;
+  config.package_paths.console_data_root = "/data";
+  config.package_paths.host_data_root = fixture.root / "data";
+  config.package_operations.hash_file = HashArtifactFile;
+  config.package_operations.hash_bytes = HashArtifactBytes;
+  config.package_operations.free_space_unverifiable = true;
+  config.package_operations.validate_bottle = [](const fs::path& bottle) {
+    return fs::is_regular_file(bottle / "system.reg") && fs::is_regular_file(bottle / "user.reg");
+  };
+  auto kit = SyntheticKit(fixture.root / "kit");
+  kit.capabilities.push_back(kKitHelperProcess);
+  config.admit_kit = [&kit](std::string*) { return std::optional<RuntimeKit>(kit); };
+  unsigned uuids = 0;
+  config.uuid = [&uuids]() -> std::optional<std::string> {
+    ++uuids; return std::string("00000000-0000-4000-8000-0000000000") + (uuids < 10 ? "0" : "") + std::to_string(uuids);
+  };
+  config.unix_time = [] { return std::int64_t{1760000000}; };
+  config.steamworks_dir = (fs::path(g_runtime_dir) / "steamworks").string();
+  std::mutex mutex;
+  GameSettingsRecord saved;
+  saved.revision = 1;
+  config.settings_record = [&](const playden::GameId&) -> std::optional<GameSettingsRecord> {
+    std::lock_guard<std::mutex> lock(mutex);
+    return saved;
+  };
+  std::vector<std::string> lines;
+  config.log = [&](const std::string& line) { std::lock_guard<std::mutex> lock(mutex); lines.push_back(line); };
+  const auto id = std::to_string(app);
+  const auto migrations = [&] {
+    std::vector<std::string> found;
+    std::lock_guard<std::mutex> lock(mutex);
+    for (const auto& line : lines)
+      if (line.rfind("game migration ", 0) == 0) found.push_back(line);
+    return found;
+  };
+  std::string pe(0x80 + 26, '\0');
+  pe[0] = 'M'; pe[1] = 'Z'; pe[0x3c] = 0x40; pe[0x40] = 'P'; pe[0x41] = 'E';
+  pe[0x44] = 0x64; pe[0x45] = static_cast<char>(0x86); pe[0x40 + 24] = 0x0b; pe[0x40 + 25] = 0x02;
+  const auto game = fixture.root / "data/homebrew/FAKE77031/games" / id;
+  Write(game / "bin/truck.exe", pe, 0644);
+  Write(game / "bin/steam_api64.dll", pe + std::string("\0SteamUser021\0", 14), 0644);
+  Write(game / "steam_input_manifest.vdf",
+        "\"Action Manifest\" { \"configurations\" { \"controller_xboxone\" { \"0\" { \"path\" \"xbox.vdf\" } } } }\n", 0644);
+  Write(game / "xbox.vdf",
+        "\"controller_mappings\" { \"actions\" { \"driving\" { } }\n"
+        "\"group\" { \"id\" \"0\" \"mode\" \"joystick_move\" \"gameactions\" { \"driving\" \"steering\" } }\n"
+        "\"preset\" { \"id\" \"0\" \"name\" \"driving\" \"group_source_bindings\" { \"0\" \"joystick active\" } } }\n",
+        0644);
+  const std::string own = " config_lines[2]: \"device joy `xinput.xinput_gamepad_1`\"\r\n";
+  const std::string steam = " config_lines[2]: \"device joy `steam.fusion`\"\r\n";
+  // The profile kept when the game was uninstalled: preparing it again brings it back, after the Steam files are in
+  // place, and the game can start from Home without another preparation.
+  const auto games = fixture.root / "data/playden/games";
+  const std::string relative = std::string("library/prefixes/game/drive_c/users/prospero/Documents/") +
+                               (automatic_gives_layout ? "Euro" : "American") + " Truck Simulator 2/profiles/6C656F/controls.sii";
+  const auto profile = games / ("steam-" + id) / relative;
+  Write(games / ("steam-" + id + ".kept") / relative, own, 0666);
+  RuntimeHost host(config);
+  host.SetSteamAccount("player", 76561198000000001ull);
+  CHECK(host.Start());
+  CHECK(WaitFor(host, Started).kit_available);
+  RuntimePrepareRequest request{app, "/data/homebrew/FAKE77031/games/" + id, "internal", "Truck Simulator"};
+  request.launches = {{"", "", "bin\\truck.exe", "", ""}};
+  host.Prepare(request);
+  const auto done = WaitFor(host, [app](const RuntimeSnapshot& s) {
+    return !s.preparing_app && (s.refusals.count(app) || (!s.installs.empty() && s.installs[0].state == PreparationState::kReady));
+  }, 60);
+  if (done.refusals.count(app)) std::fprintf(stderr, "Prepare refused: %s\n", done.refusals.at(app).c_str());
+  CHECK(!done.refusals.count(app));
+  const auto layout = game / "bin/steam_settings/controller/driving.txt";
+  CHECK(fs::exists(layout) == automatic_gives_layout);
+  CHECK(Read(profile) == (automatic_gives_layout ? steam : own));
+  Write(profile, own, 0666);
+  std::uint64_t plays = 0;
+  // Play prepares the game; this fixture has no title to start after that.
+  const auto play = [&](const char* steam_input, bool online = false) {
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      ++saved.revision;
+      saved.overrides.clear();
+      if (*steam_input) saved.overrides["steam_input"] = steam_input;
+      if (online) saved.overrides["steam_features"] = "online";
+    }
+    fixture.activity->store(static_cast<int>(NativeActivity::kStopped));
+    host.Play(app);
+    ++plays;
+    WaitFor(host, [&](const RuntimeSnapshot& s) { return s.plays_handled >= plays; }, 60);
+  };
+  play("");
+  CHECK(fs::exists(layout) == automatic_gives_layout);
+  CHECK(Read(profile) == (automatic_gives_layout ? steam : own));
+  play("off");
+  CHECK(!fs::exists(layout) && Read(profile) == own);
+  play("on");
+  CHECK(fs::exists(layout) && Read(profile) == (automatic_gives_layout ? steam : own));
+  // Steam features = Online: Steam's own client gives no Steam Input controller on the console.
+  play("", true);
+  CHECK(Read(profile) == own);
+  // Automatic takes away a layout the player had asked for, for a game it keeps on its own support.
+  play("on");
+  play("");
+  CHECK(fs::exists(layout) == automatic_gives_layout && Read(profile) == (automatic_gives_layout ? steam : own));
+  host.Shutdown();
+  std::vector<std::string> expected;
+  if (automatic_gives_layout)
+    for (const char* given : {"1", "1", "0", "1", "0", "1"})  // kept, automatic, off, on, online, on (then nothing to do)
+      expected.push_back("game migration app=" + id + " steam_input=" + given + " files=1 changed=1");
+  CHECK(migrations() == expected);
+}
+
 // A copy of Arkham Asylum prepared before Playden shipped its recipe keeps the recipe Playden generated, and still
 // gets the shipped recipe's INI values the next time it is played.
 void GeneratedRecipeGetsShippedIni() {
@@ -7675,6 +7944,98 @@ void ShippedRecipeEditReachesPreparedGame() {
   CHECK(applied.maintenance.count(4320) && applied.maintenance.at(4320).ok);
   CHECK(uuids == publications && Read(profile).find("\narguments = -mine\n") != std::string::npos);
   again.Shutdown();
+}
+
+// Half-Life 2's recipe moved from the game's own Steam files to the emulator. A game prepared before the change takes it
+// at its next Play, and a new one is prepared with it. Either way the game's own library, the saves and the settings
+// stay, and a player who chose the game's own files keeps them.
+void HalfLife2MovesToEmulator() {
+  const auto shipped = Read(fs::path(g_runtime_dir) / "recipes/steam-220-hl2-v1.json");
+  const std::string line = "    \"steam_features\": \"emulate\",\n";
+  CHECK(shipped.find(line) != std::string::npos);
+  auto earlier = shipped;
+  earlier.erase(earlier.find(line), line.size());
+  const auto emulator = Read(fs::path(g_runtime_dir) / "steamworks/steam_api64.dll");
+  std::string pe(0x80 + 26, '\0');
+  pe[0] = 'M'; pe[1] = 'Z'; pe[0x3c] = 0x40; pe[0x40] = 'P'; pe[0x41] = 'E';
+  pe[0x44] = 0x64; pe[0x45] = static_cast<char>(0x86); pe[0x40 + 24] = 0x0b; pe[0x40 + 25] = 0x02;
+  const std::string own_api = pe + std::string("\0SteamUser021\0", 14);
+  using Player = std::map<std::string, std::string>;
+  struct Case { bool existing; Player player; bool emulated; };
+  for (const auto& test : {Case{false, {}, true}, Case{true, {}, true}, Case{true, {{"resolution", "1280x720"}}, true},
+                           Case{true, {{"steam_features", "game"}, {"unlock.steam_features", "on"}}, false}}) {
+    Fixture fixture;
+    auto config = fixture.Config();
+    const auto runtime = fixture.root / "runtime";
+    Write(runtime / "presets.json", Read(fs::path(g_runtime_dir) / "presets.json"), 0644);
+    Write(runtime / "recipes/recipes.lst", "steam-220-hl2-v1.json\n", 0644);
+    Write(runtime / "recipes/steam-220-hl2-v1.json", test.existing ? earlier : shipped, 0644);
+    config.runtime_dir = runtime.string();
+    config.steamworks_dir = (fs::path(g_runtime_dir) / "steamworks").string();
+    config.host_namespace_prefix = fixture.root;
+    config.session_data_root = fixture.root / "data";
+    config.package_paths.console_data_root = "/data";
+    config.package_paths.host_data_root = fixture.root / "data";
+    config.package_operations.hash_file = HashArtifactFile;
+    config.package_operations.hash_bytes = HashArtifactBytes;
+    config.package_operations.free_space_unverifiable = true;
+    config.package_operations.validate_bottle = [](const fs::path& bottle) {
+      return fs::is_regular_file(bottle / "system.reg") && fs::is_regular_file(bottle / "user.reg");
+    };
+    const auto kit = SyntheticKit(fixture.root / "kit");
+    config.admit_kit = [&kit](std::string*) { return std::optional<RuntimeKit>(kit); };
+    unsigned uuids = 0;
+    config.uuid = [&uuids]() -> std::optional<std::string> {
+      char id[37];
+      std::snprintf(id, sizeof(id), "00000000-0000-4000-8000-%012u", ++uuids);
+      return std::string(id);
+    };
+    config.unix_time = [] { return std::int64_t{1760000000}; };
+    config.launch_title = [](const std::string&, const std::vector<std::string>&) { return TitleResult{true, 0, "launch"}; };
+    GameSettingsRecord saved;
+    saved.revision = 1;
+    saved.overrides = test.player;
+    config.settings_record = [&](const playden::GameId&) -> std::optional<GameSettingsRecord> { return saved; };
+    const auto game = fixture.root / "data/homebrew/FAKE77031/games/220";
+    Write(game / "hl2.exe", pe, 0644);
+    Write(game / "bin/steam_api64.dll", own_api, 0644);
+    Write(game / "hl2/save/quick.sav", "player-save", 0644);
+    Write(game / "hl2/cfg/config.cfg", "player-settings", 0644);
+    CHECK(chmod(game.c_str(), 0777) == 0);
+    const auto start = [&](RuntimeHost& host) {
+      host.SetSteamAccount("player", 76561198000000001ull);
+      CHECK(host.Start());
+      CHECK(WaitFor(host, Started).kit_available);
+    };
+    const auto play = [&](RuntimeHost& host) {
+      host.Play(220);
+      const auto played = WaitFor(host, [](const RuntimeSnapshot& s) { return s.handoff_ready || s.play_refusals.count(220); }, 30);
+      if (played.play_refusals.count(220)) std::fprintf(stderr, "Play refused: %s\n", played.play_refusals.at(220).c_str());
+      CHECK(played.handoff_ready);
+    };
+    {
+      RuntimeHost host(config);
+      start(host);
+      host.Prepare(Hl2());
+      const auto done = WaitFor(host, [](const RuntimeSnapshot& s) {
+        return !s.preparing_app && (s.refusals.count(220) || (!s.installs.empty() && s.installs[0].state == PreparationState::kReady));
+      }, 60);
+      if (done.refusals.count(220)) std::fprintf(stderr, "Prepare refused: %s\n", done.refusals.at(220).c_str());
+      CHECK(!done.refusals.count(220) && done.installs.size() == 1);
+      CHECK(Read(game / "bin/steam_api64.dll") == (test.existing ? own_api : emulator));
+      host.Shutdown();
+    }
+    // The update ships the recipe with the emulator, under the same id and version.
+    Write(runtime / "recipes/steam-220-hl2-v1.json", shipped, 0644);
+    RuntimeHost host(config);
+    start(host);
+    play(host);
+    CHECK(Read(game / "bin/steam_api64.dll") == (test.emulated ? emulator : own_api));
+    CHECK(!test.emulated || Read(game / "bin/steam_api64.dll.orig") == own_api);
+    CHECK(Read(game / "hl2/save/quick.sav") == "player-save" && Read(game / "hl2/cfg/config.cfg") == "player-settings");
+    CHECK(host.Snapshot().installs[0].settings_revision == 1);
+    host.Shutdown();
+  }
 }
 
 // A copy of Clair Obscur: Expedition 33 prepared before Playden shipped its recipe keeps the recipe Playden generated,
@@ -12559,6 +12920,8 @@ void EaInstallWritesTouchupRegistry() {
   <locales>en_US,fr_FR</locales>
 </DiPManifest>
 )", 0644);
+  // A Touchup.dat naming another key: the manifest's key wins.
+  Write(root / "__installer/Touchup.dat", playden::ea::test::TouchupData("Other", "Game"), 0644);
   const auto write_record = [&](const std::string& locale, const std::string& language) {
     playden::installs::EaRecord record;
     record.offer_id = "Origin.OFR.50.0001452";
@@ -12603,6 +12966,7 @@ void EaInstallWritesTouchupRegistry() {
     CHECK(holds(system, key, R"("Install Dir"="Z:\\data\\playden-games\\ea-1039093\\")"));
     CHECK(holds(system, key, R"("Locale"="fr_FR")"));
   }
+  CHECK(system.find("Other") == std::string::npos);
   CHECK(move.Logged("ea registry app=" + app + " values=2 locale=fr_FR"));
   CHECK(Read(root / "pdea.ini") == "content_ids=1039093\r\nlocale=fr_FR\r\n");
   CHECK(move.Logged("publisher stage app=" + app + " publisher=ea locale=fr_FR changed="));
@@ -12628,6 +12992,97 @@ void EaInstallWritesTouchupRegistry() {
   const auto blank = WaitFor(host, [again](const RuntimeSnapshot& s) { return s.maintenance_handled > again; }, 60);
   CHECK(blank.maintenance.at(number).ok);
   CHECK(Read(root / "pdea.ini") == "content_ids=1039093\r\nlocale=\r\n");
+  host.Shutdown();
+}
+
+// An older EA game whose installerdata.xml names no registry key (Dead Space 2, Bejeweled 3) gets the key its
+// __Installer/Touchup.dat names, found without case, with the same values in both registry views. Without one,
+// nothing is written.
+void EaOlderInstallWritesTouchupDataRegistry() {
+  using playden::GameId;
+  const auto ea_game = GameId::Ea("1002974");
+  Fixture fixture;
+  GamesMove move;
+  const auto kit = SyntheticKit(fixture.root / "kit");
+  unsigned uuids = 0;
+  auto config = MoveConfig(fixture, kit, &uuids, move);
+  const auto pack = fixture.root / "ea-pack";
+  Write(pack / "stage.json", R"({ "version": 1, "titles": {},
+  "files": [ { "source": "wintrust.dll", "target": "wintrust.dll" } ] })", 0644);
+  Write(pack / "wintrust.dll", "stand-in", 0644);
+  config.publisher_release = [pack](Publisher publisher) {
+    if (publisher != Publisher::kEA) return PublisherReleaseResult{false, {}, "no pack"};
+    return PublisherReleaseResult{true, pack.string(), {}};
+  };
+  const std::string console_root = "/data/playden-games/ea-1002974";
+  const auto root = fixture.root / fs::path(console_root).relative_path();
+  std::string pe(0x80 + 26, '\0');
+  pe[0] = 'M'; pe[1] = 'Z'; pe[0x3c] = 0x40; pe[0x40] = 'P'; pe[0x41] = 'E';
+  pe[0x44] = 0x64; pe[0x45] = static_cast<char>(0x86); pe[0x40 + 24] = 0x0b; pe[0x40 + 25] = 0x02;
+  Write(root / "Game.exe", pe, 0644);
+  fs::create_directories(root / "__Installer");
+  Write(root / "__Installer/installerdata.xml", R"(<?xml version="1.0" encoding="utf-8"?>
+<game gameVersion="1.0.941.0" manifestVersion="2.1">
+  <contentIDs><contentID>1002974</contentID></contentIDs>
+  <metadata>
+    <localeInfo locale="en_US"><title>Synthetic Game</title></localeInfo>
+    <localeInfo locale="fr_FR"><title>Synthetic Game</title></localeInfo>
+  </metadata>
+  <executable><filePath>/__Installer/touchup.exe</filePath></executable>
+</game>
+)", 0644);
+  Write(root / "__Installer/TOUCHUP.DAT", playden::ea::test::TouchupData("EA Games", "Synthetic Game"), 0644);
+  playden::installs::EaRecord record;
+  record.offer_id = "OFB-EAST:55619";
+  record.build_id = "build-1";
+  record.version = "1.0.941.0";
+  record.locale = "fr_FR";
+  record.content_ids = {"1002974"};
+  Write(root / playden::installs::kInstallRecordName,
+        playden::installs::FormatEaInstallRecord(ea_game, 4096, 2, "french", record, {{"Game.exe", "", "", "Game"}}),
+        0644);
+  CHECK(chmod(root.c_str(), 0777) == 0);
+
+  RuntimeHost host(config);
+  CHECK(host.Start());
+  CHECK(WaitFor(host, Started).kit_available);
+  const auto number = *host.RuntimeNumberFor(ea_game);
+  const auto app = std::to_string(number);
+  RuntimePrepareRequest request{number, console_root, "internal", "Synthetic Game (EA)"};
+  request.game = ea_game;
+  request.launches = {{"", "Game", "Game.exe", "", ""}};
+  host.Prepare(request);
+  const auto ready = WaitFor(host, [number](const RuntimeSnapshot& s) {
+    return !s.preparing_app && (s.refusals.count(number) || (!s.installs.empty() && s.installs[0].state == PreparationState::kReady));
+  }, 60);
+  if (ready.refusals.count(number)) std::fprintf(stderr, "Prepare refused: %s\n", ready.refusals.at(number).c_str());
+  CHECK(!ready.refusals.count(number) && ready.installs.size() == 1);
+  fs::path prefix;
+  for (const auto& entry : fs::directory_iterator(fixture.root / "data/playden/games"))
+    if (fs::is_regular_file(entry.path() / "library/prefixes/game/system.reg")) prefix = entry.path() / "library/prefixes/game";
+  CHECK(!prefix.empty());
+  const auto holds = [](const std::string& text, const std::string& key, const std::string& line) {
+    const auto header = text.find("\n[" + key + "] ");
+    if (header == std::string::npos) return false;
+    const auto end = text.find("\n[", header + 1);
+    const auto at = text.find("\n" + line + "\n", header);
+    return at != std::string::npos && (end == std::string::npos || at < end);
+  };
+  const auto system = Read(prefix / "system.reg");
+  for (const auto* key : {"SOFTWARE\\\\EA Games\\\\Synthetic Game", "Software\\\\Wow6432Node\\\\EA Games\\\\Synthetic Game"}) {
+    CHECK(holds(system, key, R"("Install Dir"="Z:\\data\\playden-games\\ea-1002974\\")"));
+    CHECK(holds(system, key, R"("Locale"="fr_FR")"));
+  }
+  CHECK(move.Logged("ea registry app=" + app + " key=touchup values=2 locale=fr_FR"));
+
+  // No Touchup.dat: no key, as before.
+  fs::remove(root / "__Installer/TOUCHUP.DAT");
+  fixture.activity->store(static_cast<int>(NativeActivity::kStopped));
+  const auto handled = host.Snapshot().maintenance_handled;
+  host.Maintain(number, RuntimeMaintenance::kApplySettings);
+  const auto applied = WaitFor(host, [handled](const RuntimeSnapshot& s) { return s.maintenance_handled > handled; }, 60);
+  CHECK(applied.maintenance.at(number).ok);
+  CHECK(move.Logged("ea registry app=" + app + " key=none"));
   host.Shutdown();
 }
 
@@ -14363,6 +14818,47 @@ void PublisherGameStartsWithAnEarlierPack() {
   host.Shutdown();
 }
 
+// A pack put in place while Playden runs (its download, an upload) is loaded without a restart, with its sign-in page
+// (#1600); pack_check says which look the view is from.
+void PublisherPackIsPickedUpWhilePlaydenRuns() {
+  PublisherFixture f;
+  f.config.publisher_release = nullptr;  // the real pack lookup
+  f.config.publisher_root = "/data/playden/publisher";
+  f.config.publisher_pack_download = true;
+  const std::map<std::string, std::string> files = {{"stage.json", PublisherManifest("220")},
+                                                    {"proxy32.dll", "proxy-32"},
+                                                    {"helper.dll", "helper"},
+                                                    {"page/index.html", "<html></html>"}};
+  std::string tar;
+  std::map<std::string, std::string> digests;
+  for (const auto& [name, data] : files) {
+    if (name == "page/index.html") tar += tzst_fixture::Directory("page");
+    tar += tzst_fixture::File(name, data);
+    digests[name] = *HashArtifactBytes(data);
+  }
+  const auto archive = tzst_fixture::Frame(tar + tzst_fixture::End());
+  // Pinned as an earlier pack: this build's own archive can't be made here.
+  const PublisherRelease release{Publisher::kRockstar, "playden-rgschost-0.9.tzst", *HashArtifactBytes(archive),
+                                 PublisherTreeDigest(digests), {"stage.json"}, archive.size()};
+  f.config.earlier_publisher_packs = {{"0.9", release}};
+  RuntimeHost host(f.config);
+  CHECK(host.Start());
+  const auto looked = [&](std::uint64_t check) {
+    return WaitFor(host, [check](const RuntimeSnapshot& s) {
+      return s.publishers.count(Publisher::kRockstar) && s.publishers.at(Publisher::kRockstar).pack_checked &&
+             s.publishers.at(Publisher::kRockstar).pack_check >= check;
+    }).publishers.at(Publisher::kRockstar);
+  };
+  const auto before = looked(1);
+  CHECK(!before.pack_ready && before.signin_page.empty() && !before.pack_message.empty());
+  Write(f.fixture.root / "data/playden/publisher/0.9" / release.archive, archive, 0644);
+  const auto check = host.RefreshPublishers();
+  CHECK(check > before.pack_check);
+  const auto after = looked(check);
+  CHECK(after.pack_ready && after.pack_message.empty() && Read(after.signin_page) == "<html></html>");
+  host.Shutdown();
+}
+
 // With the pack download on (publisher-pack-download), a missing pack points to Settings, where its download is.
 void PublisherGameWithoutPackPointsToTheDownload() {
   PublisherFixture f;
@@ -14799,7 +15295,8 @@ std::string DenuvoLayoutProgram() {
 // programs has them read at its next Play.
 void DrmSystemCallsFollowEpicPrograms() {
   using playden::GameId;
-  for (const bool prepared_before : {false, true}) {
+  struct Case { bool prepared_before, recorded_none; };
+  for (const auto& [prepared_before, recorded_none] : {Case{false, false}, Case{true, false}, Case{true, true}}) {
     const auto epic = GameId::Epic("d43a176b083c4f92867c2313c6326d26");
     Fixture fixture;
     GamesMove move;
@@ -14858,13 +15355,16 @@ void DrmSystemCallsFollowEpicPrograms() {
     CHECK(move.Logged(tag + " unknown->none (programs read)"));
     CHECK(Read(profile).find("PW_SYSCALL_DISPATCH") == std::string::npos);
     host->Shutdown();
-    // As an older Playden left it: nothing recorded. The game program is Denuvo's now (it was all along).
+    // As an older Playden left it: nothing recorded, or "none" by a rule that missed this layout. The game program is
+    // Denuvo's now (it was all along).
     const auto installs = config.state_root / "installs.json";
     auto state = Read(installs);
     const std::string field = ",\"store_drm\":\"none\"";
-    const auto at = state.find(field);
+    const std::string rule = ",\"store_drm_rule\":" + std::to_string(playden::runtime::kDenuvoLayoutRule);
+    const auto at = state.find(field + rule);
     CHECK(at != std::string::npos);
-    state.erase(at, field.size());
+    if (recorded_none) state.erase(at + field.size(), rule.size());
+    else state.erase(at, field.size() + rule.size());
     Write(installs, state, 0666);
     Write(root / "Maneater/Binaries/Win64/Maneater-Win64-Shipping.exe", DenuvoLayoutProgram(), 0644);
     host = std::make_unique<RuntimeHost>(config);
@@ -14876,7 +15376,7 @@ void DrmSystemCallsFollowEpicPrograms() {
     }, 30);
     if (played.play_refusals.count(number)) std::fprintf(stderr, "Play refused: %s\n", played.play_refusals.at(number).c_str());
     CHECK(played.handoff_ready);
-    CHECK(move.Logged(tag + " unknown->denuvo (programs read)"));
+    CHECK(move.Logged(tag + (recorded_none ? " none" : " unknown") + "->denuvo (programs read)"));
     CHECK(Read(profile).find("\nenv = PW_SYSCALL_DISPATCH=1\n") != std::string::npos);
     host->Shutdown();
   }
@@ -15835,6 +16335,7 @@ int main(int argc, char** argv) {
   PausedQueueHoldsGogPreparation();
   GogScriptSetsRegistryAtEachStart();
   EaInstallWritesTouchupRegistry();
+  EaOlderInstallWritesTouchupDataRegistry();
   GogRedistInstallsAtPlay();
   OlderTitleKeepsItsMount();
   PreparesGameOnUnownedDrive();
@@ -15866,6 +16367,7 @@ int main(int argc, char** argv) {
   RefreshesInstalledTitleToRespunKit();
   RetryAfterKitRespinBindsTheNewArtifacts();
   SetupFromAnEarlierKitAsksForRecreate();
+  DeletedTitleAsksForRecreate();
   RepairsBottleRegistryModes();
   PlaysReadyTitleThroughHandoff();
   HandoffTrustsARecentCheck();
@@ -15898,9 +16400,12 @@ int main(int argc, char** argv) {
   ShippedRecipeWritesGameIni(true);
   GeneratedRecipeGetsShippedIni();
   ShippedRecipeEditReachesPreparedGame();
+  HalfLife2MovesToEmulator();
   UnchartedSavedGpuIdFollowsRuntime(true);
   UnchartedSavedGpuIdFollowsRuntime(false);
   UnchartedSavedGpuIdFollowsPublishedConfig();
+  TruckProfileFollowsSteamInput(227300, true);
+  TruckProfileFollowsSteamInput(270880, false);
   GeneratedRecipeGetsShippedSteamApiCopy();
   GeneratedRecipeGetsShippedGameFile();
   RunsSetupProgramOnce();
@@ -15971,6 +16476,7 @@ int main(int argc, char** argv) {
   PublisherProgramReachesASettingsOnlyRecipe();
   PublisherGameWithoutPackSaysWhy();
   PublisherGameWithoutPackPointsToTheDownload();
+  PublisherPackIsPickedUpWhilePlaydenRuns();
   PublisherGameStartsWithAnEarlierPack();
   PlacesPublisherCredentialForAStartFromHome();
   PublisherCoveredInstallerIsNoLauncherHint();

@@ -500,7 +500,7 @@ static void SetEnvironment(void) {
   SetEnvironmentVariableW(L"STEAM_ENABLE_SHADER_CACHE_MANAGEMENT", L"0");
 }
 
-/* The client's private interfaces, called by position (pointer-sized slots), as in build 1788652215 and 1792618285, with the
+/* The client's private interfaces, called by position (pointer-sized slots), as in build 1797911173, with the
  * arguments that build's IClientUser proxies serialize: SetLoginToken(token, account name),
  * SetAccountNameForCachedCredentialLogin(account name, bool), BIsSubscribedApp(app id) -> bool. A missing argument is
  * whatever its register holds. */
@@ -528,10 +528,10 @@ enum {
   kUserHasCachedCredentials = 0x188 / 8,
   kUserSetAccountNameForCachedCredentialLogin = 0x190 / 8,
   kUserSetLoginToken = 0x1c0 / 8,
-  kUserIsSubscribedApp = 0x5a8 / 8,
+  kUserIsSubscribedApp = 0x5b0 / 8, /* 0x5a8 up to build 1792618285; build 1797911173 has one more function before it */
   kFriendsSetPersonaState = 0x28 / 8,
-  /* IClientFriends::NotifyLobbyJoinRequested(app ID, lobby, friend) -> bool, the same position in builds 1788652215
-   * and 1792618285. By its name and arguments, what Steam's own interface calls when the player accepts an invite or
+  /* IClientFriends::NotifyLobbyJoinRequested(app ID, lobby, friend) -> bool, the same position in builds 1788652215,
+   * 1792618285 and 1797911173. By its name and arguments, what Steam's own interface calls when the player accepts an invite or
    * picks Join, so the running game gets GameLobbyJoinRequested_t; not yet seen doing that. */
   kFriendsNotifyLobbyJoinRequested = 0x610 / 8,
 };
@@ -633,10 +633,14 @@ enum {
 };
 
 static int64_t WaitOwned(uint32_t app_id, uint64_t deadline) {
+  static uint64_t spare[16];
   const uint64_t start = GetTickCount64();
   while (GetTickCount64() < deadline) {
     Pump();
-    if ((uint8_t)(uintptr_t)CALL1(g_user, kUserIsSubscribedApp, (uintptr_t)app_id)) return (int64_t)(GetTickCount64() - start);
+    /* BIsSubscribedApp takes only the app ID. The spare arguments are for a build that moves it again: the function
+     * found at its old position in build 1797911173 writes its results through them, and the host crashed. */
+    if ((uint8_t)(uintptr_t)CALL3(g_user, kUserIsSubscribedApp, (uintptr_t)app_id, spare, spare + 8))
+      return (int64_t)(GetTickCount64() - start);
     SleepEx(50, 1);
   }
   return -1;
@@ -657,7 +661,10 @@ static uint32_t g_shared_connection; /* its handle, allocated once */
 /* Friends' online states reach a connection only once it has set a status itself, and Valve's client never does on its
  * own: on a PC the Steam window's Friends list does, through the client's shared connection. The host sends the same
  * message, with the status Playden's Friends tab chose (online, or invisible: friends see the account offline). Without
- * it the game's friends list shows nobody online and friends see the account offline. */
+ * it the game's friends list shows nobody online and friends see the account offline.
+ * Steam then tells the connection only what changes from then on. What the friends are doing already (the game they
+ * play, the lobby they opened) comes when asked for: the Friends list asks with a service call after each sign-in, and
+ * so does the host. Without it a lobby a friend opened before this game started is never known here. */
 static uint32_t Persona(void) {
   return g_session.persona == SHC_PERSONA_INVISIBLE ? SHC_PERSONA_INVISIBLE : SHC_PERSONA_ONLINE;
 }
@@ -678,6 +685,13 @@ static void ShowOnline(const char* why) {
   PutNumber(&line, g_shared_connection);
   Put(&line, " sent=");
   PutNumber(&line, (uint64_t)sent);
+  if (sent) {
+    uint8_t call[SHC_SERVICE_CALL_MESSAGE_MAX];
+    const size_t call_size = ShcServiceCallMessage(SHC_FRIEND_STATES_METHOD, call, sizeof call);
+    Put(&line, ", friends' states asked=");
+    PutNumber(&line, (uint64_t)(call_size && (uint8_t)(uintptr_t)CALL3(g_shared, kSharedSendMessage, (uintptr_t)g_shared_connection,
+                                                                    call, (uintptr_t)call_size)));
+  }
   Emit(&line);
 }
 static uint64_t g_join_due;    /* GetTickCount64 at which Playden's Join goes to the game; 0 when none is pending */

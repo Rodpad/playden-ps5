@@ -6,6 +6,7 @@
 #include "homebrew/gog_icon.hpp"
 #include "ea/install_manifest.h"
 #include "ea/installer.h"
+#include "ea/touchup_data.h"
 #include "gog/dependencies.h"
 #include "gog/install_script.h"
 #include "gog/installer.h"
@@ -30,6 +31,7 @@
 #include "runtime/settings_publication_journal.h"
 #include "runtime/dotnet_heap.h"
 #include "runtime/epic_launch.h"
+#include "runtime/game_migrations.h"
 #include "runtime/recipe_files.h"
 #include "runtime/recipe_ini.h"
 #include "runtime/game_probe.h"
@@ -129,6 +131,7 @@ bool UnverifiableMovedPublication(const std::string& code, const std::string& me
 
 // A moved game whose publication can't be redone: Recreate bottle (confirmed) prepares it again.
 constexpr char kRecreateHint[] = " Use Maintenance > Recreate bottle on the game page to prepare it again.";
+constexpr char kTitleMissing[] = "The game's PS5 title was deleted.";
 
 // The game a request or record names: a default GameId stands for the Steam game its number is.
 GameId GameOf(const GameId& game, std::uint32_t runtime_number) {
@@ -161,6 +164,8 @@ std::string EpicStoreDrm(const GameId& game, const std::filesystem::path& instal
   if (!rt::FindDenuvoExecutables(install_root.string(), &complete).empty()) return "denuvo";
   return complete ? "none" : std::string();
 }
+// RuntimeInstall::store_drm_rule for what EpicStoreDrm found: only a "none" is read again by a newer rule.
+unsigned EpicStoreDrmRule(const std::string& value) { return value == "none" ? rt::kDenuvoLayoutRule : 0; }
 // Where a title that reads [steam] shows a Steam game in steamapps\common: Steam's folder name for it, or its app ID
 // for a game prepared before Playden recorded the name (a game that looks for steamapps\common in its path finds it
 // either way). Empty for another store's game, or a title whose runtime does not read [steam]. The profile names it
@@ -665,6 +670,7 @@ struct RuntimeHost::Composition {
   std::optional<rt::PublisherPackStatus> publisher_pack;
   std::map<rt::Publisher, LoadedPublisher> publishers;
   std::map<rt::Publisher, std::string> publisher_failures;
+  std::map<rt::Publisher, std::uint64_t> publisher_checks;  // the latest RefreshPublishers done for each
   std::map<std::string, CachedPublisher> install_publishers;
   // Launcher hints of publisher games, offered once the pack says whether it covers the program (OfferPublisherHints).
   struct PublisherHint {
@@ -1227,17 +1233,21 @@ RuntimePublisherToken RuntimeHost::PublisherAccessToken(rt::Publisher publisher,
   return answer;
 }
 
-void RuntimeHost::RefreshPublishers() {
+std::uint64_t RuntimeHost::RefreshPublishers() {
+  std::uint64_t serial = 0;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (stopping_) return;
+    if (stopping_) return 0;
+    serial = ++publisher_serial_;
     for (const auto publisher : rt::kPublishers) {
       auto request = std::make_unique<PublisherRequest>();
       request->publisher = publisher;
+      request->serial = serial;
       publisher_requests_.push_back(std::move(request));
     }
   }
   wake_.notify_all();
+  return serial;
 }
 
 // A kit replaced after startup (an upload with --replace) keeps this Playden on the old kit's paths,
@@ -1981,17 +1991,16 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
     identity.imported = imported;
     // Game settings › Steam Input: Automatic leaves out a map that loses a stick or trigger, Steam Input keeps it,
     // Game's own gives none. No sets also takes away the files an earlier start wrote.
-    const auto steam_input = files.settings.values.at("steam_input").value;
+    const auto& steam_input_setting = files.settings.values.at("steam_input").value;
+    const bool keeps_own = steam_input_setting == "auto" && rt::AutomaticKeepsOwnController(steam_app.app_id);
+    const std::string steam_input = keeps_own ? "off" : steam_input_setting;
     std::vector<std::string> lost_actions;
-    bool manifest_found = false;
     const char* input_source = "game";
-    if (steam_input != "off")
-      for (auto& set : rt::SteamInputActionSets(root.string(), &lost_actions, steam_input == "on", &manifest_found))
-        identity.steam_input_sets.emplace_back(set.name, set.text);
-    // A Steam game that ships no manifest: the configuration its developer published on Steam (#1500), asked once and
-    // kept beside the game. A manifest the game ships always wins, even one that converts to none.
-    if (steam_input != "off" && !manifest_found && !other_store) {
-      auto cache = rt::ReadSteamInputConfigCache(root.string());
+    // What Steam says about the game's layout, asked once and kept beside the game: where its manifest is, or, for a
+    // game that ships none, the configuration its developer published (#1500).
+    std::optional<rt::SteamInputConfigCache> cache;
+    if (steam_input != "off" && !other_store) {
+      cache = rt::ReadSteamInputConfigCache(root.string());
       const auto failed = steam_input_failed_.find(steam_app.app_id);
       const bool waits = failed != steam_input_failed_.end() &&
                          std::chrono::steady_clock::now() - failed->second < kSteamInputRetryWait;
@@ -2006,11 +2015,19 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
           auto fetched = config_.steam_input_config(steam_app.app_id, *batch_online_session_, cancel_downloads_, &detail);
           if (fetched) {
             fetched->checked = static_cast<std::int64_t>(std::time(nullptr));
+            // The install may not have the manifest Steam names (another branch): the configuration kept so far stays
+            // for that.
+            if (!fetched->manifest_path.empty() && fetched->published_file_id == 0 && cache && cache->published_file_id != 0) {
+              fetched->published_file_id = cache->published_file_id;
+              fetched->controller_type = cache->controller_type;
+              fetched->text = cache->text;
+            }
             const bool kept = rt::WriteSteamInputConfigCache(root.string(), *fetched);
             Log("steamworks app=" + std::to_string(record.runtime_number) + " steam input config from steam: " +
-                (fetched->published_file_id ? "file=" + std::to_string(fetched->published_file_id) + " type=" +
-                                                  fetched->controller_type
-                                            : std::string("none")) +
+                (!fetched->manifest_path.empty() ? "manifest=" + fetched->manifest_path
+                 : fetched->published_file_id    ? "file=" + std::to_string(fetched->published_file_id) + " type=" +
+                                                    fetched->controller_type
+                                                 : std::string("none")) +
                 " " + detail + (kept ? "" : " cache=write-failed"));
             cache = std::move(fetched);
             steam_input_failed_.erase(steam_app.app_id);
@@ -2021,20 +2038,34 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
           }
         }
       }
-      if (cache && cache->published_file_id != 0) {
+    }
+    if (steam_input != "off") {
+      bool manifest_found = false;
+      auto sets = rt::SteamInputActionSets(root.string(), &lost_actions, steam_input == "on", &manifest_found,
+                                           cache ? cache->manifest_path : std::string());
+      // A manifest the game ships always wins, even one that converts to none.
+      if (!manifest_found && cache && cache->published_file_id != 0) {
         input_source = "steam";
-        std::string_view text(cache->text);
-        while (!text.empty() && text.back() == '\0') text.remove_suffix(1);
-        for (auto& set : rt::ConvertSteamInputConfig(text, &lost_actions, steam_input == "on"))
-          identity.steam_input_sets.emplace_back(set.name, set.text);
+        sets = rt::ConvertSteamInputConfig(cache->text, &lost_actions, steam_input == "on");
       }
+      // An imported copy keeps the emulator it ships, and an earlier one takes a stick that moves the mouse for a plain
+      // stick.
+      if (steam_input != "on" && emulate && imported && rt::SteamInputMovesMouse(sets) &&
+          rt::ShipsEarlierEmulator(root.string(), *files.steam_api_copies)) {
+        sets.clear();
+        lost_actions.assign(1, "mouse sticks (the game's own emulator is older)");
+      }
+      identity.hide_xinput = !sets.empty() && lost_actions.empty() && !rt::SteamInputGivesXboxInput(sets);
+      for (auto& set : sets) identity.steam_input_sets.emplace_back(std::move(set.name), std::move(set.text));
     }
     if (steam_input == "off") {
-      Log("steamworks app=" + std::to_string(record.runtime_number) + " steam input off: settings");
+      Log("steamworks app=" + std::to_string(record.runtime_number) + " steam input off: " +
+          (keeps_own ? "automatic keeps the game's own controller support" : "settings"));
     } else if (!identity.steam_input_sets.empty()) {
       Log("steamworks app=" + std::to_string(record.runtime_number) +
           " steam input action sets=" + std::to_string(identity.steam_input_sets.size()) + " source=" + input_source +
-          (lost_actions.empty() ? std::string() : " lost=" + std::to_string(lost_actions.size()) + " kept=settings"));
+          (lost_actions.empty() ? std::string() : " lost=" + std::to_string(lost_actions.size()) + " kept=settings") +
+          (identity.hide_xinput ? " xinput=hidden" : " xinput=shown"));
     } else if (!lost_actions.empty()) {
       std::string lost;
       for (std::size_t i = 0; i < lost_actions.size() && i < 4; ++i) lost += (i ? "," : "") + lost_actions[i];
@@ -2129,6 +2160,13 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
         (skipped.empty() ? std::string() : " copies_skipped=" + skipped) +
         (shipped.empty() ? std::string() : " shipped_emulator=" + shipped) + (result.ok ? std::string() : " failed=" + result.message));
     if (!result.ok) return result.message;
+    // The Steam host gives no Steam Input controller either (kSteamOverlayOffOverrides). An imported copy left with the
+    // emulator it ships decides for itself, so what the game saved stays.
+    game_migrations_.erase(record.install_id);
+    if (emulate || result.shipped.empty()) {
+      game_migrations_[record.install_id] = {steam_app.app_id, steam_input_controller};
+      GameMigrationStep(record);
+    }
     const auto log_workshop = [&](const std::string& line) {
       Log("steamworks app=" + std::to_string(record.runtime_number) + " " + line);
     };
@@ -2156,6 +2194,24 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
     if (!legacy.ok) return legacy.message;
   }
   return {};
+}
+
+// What the game saved for a controller this start doesn't give it (runtime/game_migrations.h), part of the Steam files'
+// step so that it follows them when they wait for the account. Logged, never a refusal: the player can still choose the
+// controller in the game, and the next Play tries again. Again when kept saves come back, after that step: without one
+// this session the files still wait for the account, and the step comes with it.
+void RuntimeHost::GameMigrationStep(const rt::RuntimeInstall& record) {
+  const auto decided = game_migrations_.find(record.install_id);
+  if (decided == game_migrations_.end()) return;
+  const auto [steam_app, steam_input] = decided->second;
+  const auto migrated = rt::MigrateGameFiles((HostPath(record.data_root) / "library/prefixes/game").string(), steam_app,
+                                             steam_input);
+  if (migrated.changed.empty() && migrated.failed.empty()) return;
+  std::string line = "game migration app=" + std::to_string(record.runtime_number) + " steam_input=" +
+                     (steam_input ? "1" : "0") + " files=" + std::to_string(migrated.files) + " changed=" +
+                     std::to_string(migrated.changed.size());
+  for (const auto& failed : migrated.failed) line += " failed=" + failed;
+  Log(line);
 }
 
 // Generic step: an Unreal Engine 3 game asks for its EULA through a second program the PS5 cannot start.
@@ -2501,8 +2557,10 @@ static std::string EaInstallLocale(const installs::InstalledRecord& installed) {
 // EA step: what EA's installer (Touchup) writes into the registry at install, which Playden doesn't run: the game's key
 // from its installerdata.xml (ea::TouchupRegistryFor) with its folder as Wine sees it, so a move is followed, and the
 // language the install record holds, so the game starts in the language installed. Both registry views. Only a game
-// Playden installed (its record has `ea`); a manifest without a key writes nothing. An unchanged hive is not written,
-// and one the bottle doesn't have yet gets the values on the next start. A hive that can't be written refuses the start.
+// Playden installed (its record has `ea`). A manifest without a key (older builds such as Dead Space 2) falls back to
+// the key its __Installer/Touchup.dat names (ea::TouchupDataRegistryFor); with neither, nothing is written. An
+// unchanged hive is not written, and one the bottle doesn't have yet gets the values on the next start. A hive that
+// can't be written refuses the start.
 std::string RuntimeHost::EaRegistryStep(const GameFiles& files) {
   const auto& record = files.record;
   if (GameOf(record).store != Store::kEa) return {};
@@ -2525,9 +2583,22 @@ std::string RuntimeHost::EaRegistryStep(const GameFiles& files) {
     Log("ea registry app=" + std::to_string(record.runtime_number) + " manifest=refused");
     return {};
   }
-  const auto touchup = ea::TouchupRegistryFor(manifest, locale, *windows_app);
+  auto touchup = ea::TouchupRegistryFor(manifest, locale, *windows_app);
+  std::string from;
   if (touchup.key.empty()) {
-    // Its manifest names no registry key (older manifests): its language reaches it another way, such as the pack.
+    // Its manifest names no registry key (older manifests): Touchup's own data may.
+    const auto path = ea::TouchupDataPath(files.root.string());
+    FILE* in = path ? std::fopen(path->c_str(), "rb") : nullptr;
+    if (in) {
+      std::string data(ea::kMaxTouchupDataBytes + 1, '\0');
+      data.resize(std::fread(data.data(), 1, data.size(), in));
+      std::fclose(in);
+      touchup = ea::TouchupDataRegistryFor(data, locale, *windows_app);
+      from = " key=touchup";
+    }
+  }
+  if (touchup.key.empty()) {
+    // Neither names one: its language reaches it another way, such as the pack.
     Log("ea registry app=" + std::to_string(record.runtime_number) + " key=none");
     return {};
   }
@@ -2540,7 +2611,7 @@ std::string RuntimeHost::EaRegistryStep(const GameFiles& files) {
   if (::lstat((files.prefix + "/system.reg").c_str(), &info) == 0 &&
       !rt::ApplyBottleRegistryValues(machine, files.prefix, config_.unix_time(), "system.reg", &reason))
     failure = reason;
-  Log("ea registry app=" + std::to_string(record.runtime_number) + " values=" + std::to_string(touchup.values.size()) +
+  Log("ea registry app=" + std::to_string(record.runtime_number) + from + " values=" + std::to_string(touchup.values.size()) +
       " locale=" + (locale.empty() ? std::string("none") : locale) +
       (failure.empty() ? std::string() : " failed=" + failure));
   if (!failure.empty()) return "The EA game's registry values could not be written: " + failure + ".";
@@ -3963,6 +4034,7 @@ void RuntimeHost::PublishInstalls(const Composition& composition, const std::str
     }
     if (const auto found = composition.admission.find(record.install_id); found != composition.admission.end())
       view.admission = found->second;
+    view.title_missing = TitleFolderMissing(record);
     view.files_changed = record.state == rt::PreparationState::kReady && FilesChanged(record);
     view.settings_revision = record.settings_revision;
     view.launch_entry_id = record.launch_entry_id;
@@ -4468,6 +4540,9 @@ std::string RuntimeHost::RepublishSettings(Composition& c, const rt::RuntimeInst
   if (code) code->clear();
   if (prepare_again) *prepare_again = false;
   if (upgrade_deferred) upgrade_deferred->clear();
+  // The publication is checked against the title's descriptor: with the title deleted (#1584) it would only leave a
+  // journal that can't finish. A game that moved goes on: its caller makes the title again when this fails.
+  if (record.moved_from.empty() && TitleFolderMissing(record)) return std::string(kTitleMissing) + kRecreateHint;
   // A recipe this kit cannot run is refused before the game's files or bottle change: a shipped
   // recipe's requirements, a community recipe's requirements and min_kit (for the title's runtime).
   if (c.kit) {
@@ -4499,16 +4574,19 @@ std::string RuntimeHost::RepublishSettings(Composition& c, const rt::RuntimeInst
       return {};
     }
   }
-  // An Epic game prepared before Playden read its programs for Denuvo: they are read once, so DRM system calls =
-  // Automatic can follow them (PublishSavedSettings).
+  // An Epic game prepared before Playden read its programs for Denuvo, or read as "none" by a Playden that knew fewer of
+  // its layouts (DEATHLOOP, #1571): they are read once, so DRM system calls = Automatic can follow them
+  // (PublishSavedSettings).
   const rt::RuntimeInstall* publishing = &record;
   rt::RuntimeInstall drm_read;
-  if (record.store_drm.empty())
+  if (record.store_drm.empty() || (record.store_drm == "none" && record.store_drm_rule < rt::kDenuvoLayoutRule))
     if (auto value = EpicStoreDrm(GameOf(record), HostPath(record.install_path)); !value.empty()) {
       drm_read = record;
       drm_read.store_drm = std::move(value);
+      drm_read.store_drm_rule = EpicStoreDrmRule(drm_read.store_drm);
       // Published from what was read even if the record can't keep it: the next Play reads the programs again.
-      Log("store drm app=" + std::to_string(record.runtime_number) + " unknown->" + drm_read.store_drm +
+      Log("store drm app=" + std::to_string(record.runtime_number) + " " +
+          (record.store_drm.empty() ? std::string("unknown") : record.store_drm) + "->" + drm_read.store_drm +
           " (programs read)");
       if (const auto written = c.repository.Update(drm_read); !written.ok())
         Log("store drm app=" + std::to_string(record.runtime_number) + " not recorded: " + written.message());
@@ -5303,6 +5381,9 @@ RuntimeRelocationResult RuntimeHost::RunRelocate(Composition& c, const RuntimeRe
 // or suspended (a chmod while it played) keeps its bottle as it is: a mode change reads as ESTALE there.
 void RuntimeHost::HealBottle(Composition& c, const std::string& data_root, const std::string& title_id,
                              const rt::RuntimeInstall* record) {
+  // With its title deleted nothing starts the bottle, and nothing says which modes it had: it stays as it is, so an
+  // open one can still be copied over FTP before Recreate bottle (#1584).
+  if (record && TitleFolderMissing(*record)) return;
   const auto bottle = HostPath(data_root);
   const bool open = record && c.installer->OpensBottle(*record);
   if (open ? !rt::BottleNeedsOpening(bottle) : !rt::BottleTooOpen(bottle)) return;
@@ -5893,8 +5974,9 @@ std::string RuntimeHost::RefreshChangedFiles(Composition& c, const RuntimePrepar
   // Game settings choices a fresh preparation uses: a program the player chose still starts while it is there,
   // and one that is gone is refused as a fresh preparation refuses it. A shipped recipe names its programs itself.
   if (rt::IsGeneratedRecipeId(record.recipe_id)) {
+    // The game keeps its generated recipe even when Playden ships one for it now.
     std::string reason;
-    const auto* recipe = RecipeForPrepare(c, request, &reason);
+    const auto* recipe = GenerateRecipeForPrepare(c, request, &reason, false);
     if (!recipe) {
       Log("files changed app=" + app + " recipe refused: " + reason);
       return reason;
@@ -6551,6 +6633,7 @@ std::string RuntimeHost::RunPrepare(Composition& c, const RuntimePrepareRequest&
   }
   // What the game's record knew of its Steam page, kept across a move that removes the record.
   const std::string recorded_store_drm = existing ? existing->store_drm : std::string();
+  const unsigned recorded_store_drm_rule = existing ? existing->store_drm_rule : 0;
   if (existing && (moving || (!existing->journal && existing->install_path != request.install_path))) {
     // Installed again on another drive (an uninstall that stopped part way can leave the title behind):
     // the old title starts files that are no longer the game's. It goes, keeping its saves, and the
@@ -6598,6 +6681,7 @@ std::string RuntimeHost::RunPrepare(Composition& c, const RuntimePrepareRequest&
       store_drm = StoreDrmOf(known->second, GameOf(request));
   }
   if (store_drm.empty()) store_drm = recorded_store_drm;
+  unsigned store_drm_rule = recorded_store_drm_rule;
   // An Epic game's programs are read for it instead, at each preparation: an update can add Denuvo or drop it. Not
   // while the record names another folder: what this one holds is not the recorded game's.
   if (const auto epic = !existing || existing->install_path == request.install_path
@@ -6608,10 +6692,13 @@ std::string RuntimeHost::RunPrepare(Composition& c, const RuntimePrepareRequest&
       Log("store drm app=" + std::to_string(request.runtime_number) + " " +
           (store_drm.empty() ? std::string("unknown") : store_drm) + "->" + epic + " (programs read)");
     store_drm = epic;
+    store_drm_rule = EpicStoreDrmRule(epic);
   }
-  if (existing && !store_drm.empty() && existing->store_drm != store_drm) {
+  if (existing && !store_drm.empty() &&
+      (existing->store_drm != store_drm || existing->store_drm_rule != store_drm_rule)) {
     auto named = *existing;
     named.store_drm = store_drm;
+    named.store_drm_rule = store_drm_rule;
     if (c.records.Update(named).ok) existing = named;
   }
   // The game's files may have changed (an update): its publisher is looked for again.
@@ -6725,6 +6812,14 @@ std::string RuntimeHost::RunPrepare(Composition& c, const RuntimePrepareRequest&
     if (existing->state == rt::PreparationState::kReady) {
       if (c.coordinator->Activity(existing->title_id) != rt::NativeActivity::kStopped)
         return "Close the game before updating or repairing its PS5 title.";
+      // Its title folder was deleted outside Playden: the refresh and an interrupted settings update both read it, so
+      // they would fail on every try (#1584). It isn't made again here: that loses what the bottle holds beside the
+      // saves, which the player confirms with Recreate bottle.
+      if (TitleFolderMissing(*existing)) {
+        Log("prepare refused app=" + std::to_string(request.runtime_number) + ": title folder missing title=" + existing->title_id);
+        PublishInstalls(c);
+        return std::string(kTitleMissing) + kRecreateHint;
+      }
       // An interrupted settings update resumes its saved request; nothing is regenerated.
       if (existing->journal) {
         const auto resumed = DrivePublication(c, *existing);
@@ -6972,6 +7067,7 @@ std::string RuntimeHost::RunPrepare(Composition& c, const RuntimePrepareRequest&
     reserve.steam_install_dir = steam_install_dir;
     reserve.store_publisher = store_publisher;
     reserve.store_drm = store_drm;
+    reserve.store_drm_rule = store_drm_rule;
     // Titles removed during this run go last: a kit with fixed titles still gets one back.
     std::vector<std::string> retired;
     for (auto& title : rt::KitTitleCandidates(c.kit->view)) {
@@ -7563,6 +7659,13 @@ std::string RuntimeHost::RunMaintenance(Composition& c, std::uint32_t app, Runti
   }
   // The game is stopped: a bottle opened over FTP gets its modes back before anything reads it (#568).
   HealBottle(c, record->data_root, record->title_id, &*record);
+  // Saves can still be backed up and shaders cleared; everything else reads or writes the title's folder.
+  if (action != RuntimeMaintenance::kBackupSaves && action != RuntimeMaintenance::kClearShaderCache &&
+      TitleFolderMissing(*record)) {
+    Log("maintenance refused app=" + std::to_string(app) + ": title folder missing title=" + record->title_id);
+    PublishInstalls(c, record->install_id);
+    return std::string(kTitleMissing) + kRecreateHint;
+  }
   switch (action) {
     case RuntimeMaintenance::kApplySettings: {
       bool published = false;
@@ -7827,6 +7930,13 @@ std::string RuntimeHost::DeleteRetiredTitle(const std::string& title_id, const s
 int RuntimeHost::LstatTitleSource(const std::filesystem::path& source, struct stat* info) const {
   errno = 0;
   return config_.lstat_title_source ? config_.lstat_title_source(source, info) : lstat(source.c_str(), info);
+}
+
+bool RuntimeHost::TitleFolderMissing(const rt::RuntimeInstall& record) const {
+  if (record.state != rt::PreparationState::kReady || record.title_id.empty()) return false;
+  struct stat info{};
+  if (LstatTitleSource(config_.homebrew_root / record.title_id, &info) == 0 || errno != ENOENT) return false;
+  return lstat(config_.homebrew_root.c_str(), &info) == 0 && S_ISDIR(info.st_mode);
 }
 
 RuntimeHost::RetiredSource RuntimeHost::CheckRetiredSource(const std::string& title_id, const std::string& operation_id,
@@ -8658,6 +8768,7 @@ std::string RuntimeHost::RestoreKeptSaves(Composition& c, std::uint32_t app) {
       Log("restore kept saves failed app=" + std::to_string(app) + " " + reason);
       return "The saves kept from the previous install could not be brought back: " + reason;
     }
+    GameMigrationStep(*record);
     // The restored saves are opened to FTP like the rest of an open bottle.
     if (c.installer->OpensBottle(*record)) SettleBottle(c, *record, "restore");
   }
@@ -10096,6 +10207,8 @@ void RuntimeHost::PublishPublishers(Composition& c) {
     view.publisher = publisher;
     view.name = PublisherDisplayName(publisher);
     view.needs_account = rt::PublisherNeedsAccount(publisher);
+    if (const auto check = c.publisher_checks.find(publisher); check != c.publisher_checks.end())
+      view.pack_check = check->second;
     const auto account = rt::LoadPublisherAccount(PublisherAccountRoot().string(), publisher);
     view.account = account.state;
     view.display = account.display;
@@ -10131,6 +10244,7 @@ void RuntimeHost::RunPublisherRequest(Composition* c, PublisherRequest& request)
     c->publishers.erase(request.publisher);
     c->publisher_failures.erase(request.publisher);
     LoadPublisher(*c, request.publisher);
+    c->publisher_checks[request.publisher] = request.serial;
     PublishPublishers(*c);
     // A game the pack's listing decides (an EA copy from another store) may be the publisher's now, or no longer.
     for (const auto& record : c->repository.Snapshot()) PublisherOf(*c, record);

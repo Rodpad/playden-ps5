@@ -378,6 +378,9 @@ struct RuntimeInstallView {
   // another kit: Try again can't finish over it, and Prepare refuses. Recreate bottle (remove, then prepare)
   // does, keeping saves and settings.
   bool setup_other_kit = false;
+  // A Ready game whose PS5 title folder is gone (deleted outside Playden, #1584): there is nothing left to update
+  // or repair, and Prepare refuses. Recreate bottle makes the title again, keeping saves and settings.
+  bool title_missing = false;
   // Publication admission result for Ready titles ("ok" or the refusal); a
   // refusal means the next start would be refused, and Prepare repairs it.
   std::string admission = "ok";
@@ -461,6 +464,7 @@ struct RuntimePublisherView {
   bool pack_checked = false;
   bool pack_ready = false;
   std::string pack_message;
+  std::uint64_t pack_check = 0;  // the latest RefreshPublishers whose look for this pack is in this view
   std::string signin_page;    // the pack's sign-in page (host path), "" when it has none
   std::string runtime_label;  // the runtime the pack makes from games' installers, "" when none
   bool launcher = false;      // the pack runs a launcher beside its games (stage manifest "helper")
@@ -953,8 +957,9 @@ class RuntimeHost {
   // is older than the pack's before_launch_minutes: a renewal that the server refuses marks it expired
   // (RuntimeSnapshot::publishers). For a page showing the account (a game's details).
   void CheckPublisher(runtime::Publisher publisher);
-  // Checks the publisher pack again (an upload while Playden runs) and reloads the accounts.
-  void RefreshPublishers();
+  // Checks the publisher pack again (an upload while Playden runs) and reloads the accounts. A publisher's view holds
+  // the answer once its pack_check reaches the number returned (0: closing, nothing asked).
+  std::uint64_t RefreshPublishers();
   // The signed-in account's access token, read on the worker, waiting up to `timeout`. With renew, the account is
   // renewed first, as a scheduled renewal would (a token the store just refused): a refused renewal marks it expired.
   // One the worker hasn't taken by then is withdrawn and answers kBusy, as is one whose caller sets `cancel` while it
@@ -1117,6 +1122,9 @@ class RuntimeHost {
   std::set<std::string> drive_update_tried_;  // install IDs, this session; worker only
   // Install IDs whose emulator's files waited for the Steam account (SteamworksStep); worker only.
   std::set<std::string> steam_step_waiting_;
+  // By install ID, what the last Steam step decided for GameMigrationStep: the Steam app, and whether the game gets a
+  // Steam Input controller. This session's, worker only.
+  std::map<std::string, std::pair<std::uint32_t, bool>> game_migrations_;
   void FinishGamesMove(Composition& composition);
   // Relocate on the worker.
   RuntimeRelocationResult RunRelocate(Composition& composition, const RuntimeRelocation& request);
@@ -1181,6 +1189,7 @@ class RuntimeHost {
   // removes what the earlier recipe wrote and left; idempotent.
   std::string RecipeRegistryStep(Composition& composition, const GameFiles& files);
   std::string RecipeIniStep(const GameFiles& files);
+  void GameMigrationStep(const runtime::RuntimeInstall& record);
   void SavedGpuIdStep(const GameFiles& files);
   void SavedGpuIdAfterPublish(Composition& c, const runtime::RuntimeInstall& record);
   void SyncSavedGpuId(const runtime::RuntimeInstall& record, const std::filesystem::path& root,
@@ -1363,6 +1372,8 @@ class RuntimeHost {
   enum class RetiredSource { kGone, kPresent, kUnknown };
   RetiredSource CheckRetiredSource(const std::string& title_id, const std::string& operation_id, bool delete_retired);
   int LstatTitleSource(const std::filesystem::path& source, struct stat* info) const;
+  // Whether a Ready game's title folder is positively gone; one that can't be read doesn't count.
+  bool TitleFolderMissing(const runtime::RuntimeInstall& record) const;
   // Marks a bottle as kept saves (<install id>.kept), as Uninstall without "delete saves" does.
   std::optional<RemovalFailure> KeepBottle(const std::filesystem::path& bottle, const std::string& install_id,
                                            const GameId& game, std::uint32_t runtime_number, const std::string& name,

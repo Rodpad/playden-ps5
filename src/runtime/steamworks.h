@@ -20,8 +20,8 @@ namespace playden::runtime {
 // built as runtime/steamworks/README.md says, pinned below), the original is kept as <dll>.orig, and
 // steam_settings/ beside it tells the emulator who plays and what they own. Every call is
 // idempotent and must run while the game is stopped. Links are never followed.
-inline constexpr const char* kSteamApi32Sha256 = "cdfd77318f1438a6f517e3577fa9392d960251d0b83f545709dada6bd7d3e88d";
-inline constexpr const char* kSteamApi64Sha256 = "f49f1f67c5a2bf7a06694fea29c8b07fbc0e36661843ec190959d3ac7584b2cc";
+inline constexpr const char* kSteamApi32Sha256 = "6afb5b3768e2abb92a38c24c49f00fb1f4591022acfb3cc915cfe8ffd665e718";
+inline constexpr const char* kSteamApi64Sha256 = "41a233a07e718bf94ef81fce84973ba53681f7e6103f4df04570f232ce108133";
 
 // The online bridge that nightlies put in the game's DLL slot for Steam features = Online before the Steam host
 // replaced it. It is never installed now: a DLL with its marker is Playden's and goes back to the game's own (the
@@ -39,8 +39,8 @@ inline constexpr const char* kSteamOnlineEmulator32Name = "steam_api_gbe.dll";
 // hashes it) or carry Valve's inside their program (Resident Evil 5, behind Enigma Protector), where the emulator can't
 // take the DLL's place.
 inline constexpr const char* kSteamClientFeature = "steamclient";
-inline constexpr const char* kSteamClient32Sha256 = "bcd36f315b01d9e9955683281b8b3cf314b242d929a6af5f2444bb5058390e37";
-inline constexpr const char* kSteamClient64Sha256 = "60494094885992a4580d4b1162e64ad2dc142c9cb06a69fcf1e2a64fa25b5777";
+inline constexpr const char* kSteamClient32Sha256 = "e979e489100988f41f49369802256850aeaa4a05a5b0dfda938317945a254e08";
+inline constexpr const char* kSteamClient64Sha256 = "b7a4e3c258c89b6d5effae097297598fa08a329b97ccdcfbe4804bb3be4bc757";
 // Where they go in the game's bottle, with the steam_settings/ gbe_fork reads beside them in this mode. Never in the game's
 // folder: a game that checks its files finds them as Steam installed them.
 inline constexpr const char* kSteamClientWindowsFolder = "C:\\playden\\steamclient";
@@ -95,6 +95,10 @@ struct SteamworksIdentity {
   // The game's Steam Input action sets (SteamInputActionSets), as steam_settings/controller/<name>.txt. With them the
   // emulator answers Steam Input with the controller it reads through XInput; with none it reports no controller.
   std::vector<std::pair<std::string, std::string>> steam_input_sets;  // action set name, file text
+  // While the game reads those actions, the emulator tells the game's own XInput that nothing is pressed, as Steam keeps
+  // the controller away from it: a game that reads both would get every press twice (#1582). Off for a layout that needs
+  // the game's own XInput too (SteamInputGivesXboxInput) or that lost something on the way.
+  bool hide_xinput = false;
   // Game settings › Steam network = Online (Offline emulation only): Steam is online and the emulator's own networking
   // (lobbies, P2P, server announcements between emulators on the same network) is on. Off: Steam is offline, no
   // networking.
@@ -125,6 +129,11 @@ struct SteamworksResult {
 // links, folders starting with a dot included but none of Playden's own ".playden*", any case),
 // relative with '/' separators, sorted.
 std::vector<std::string> FindSteamApi(const std::string& install_root);
+
+// Whether an imported folder ships an earlier gbe_fork build that EmulateSteamworks leaves in place (SteamworksResult::
+// shipped). It can't move the mouse with a stick, and would give the game a stick's position instead.
+bool ShipsEarlierEmulator(const std::string& install_root, const std::vector<std::string>& steam_api_copies,
+                          const std::vector<std::string>& retired = RetiredSteamApiSha256());
 
 // Swaps every found DLL for the emulator and writes its steam_settings/. A DLL that already is
 // the emulator, or an earlier build of it (retired), needs its .orig, which must be the game's
@@ -160,8 +169,8 @@ std::optional<std::vector<RegistryValue>> SteamClientRegistryRemovalIn(const std
 // (#1523). Steam keeps the controller it remaps away from such a game; Playden can't hook the game's input, so it puts
 // the controller on SDL's own list of devices to skip (this variable, read when SDL scans), through the bottle's
 // Environment key: the title's controller in xinput mode is an Xbox 360 controller (prospero-win patches 0951 and
-// 0470). The emulator reads it through XInput, which the variable doesn't touch, and so does a game that reads XInput
-// itself (it still gets presses twice). The DualShock 4 of mode = playstation stays: the emulator finds no controller
+// 0470). The emulator reads it through XInput, which the variable doesn't touch; for a game that reads XInput itself the
+// emulator does the hiding (SteamworksIdentity::hide_xinput). The DualShock 4 of mode = playstation stays: the emulator finds no controller
 // there, so the game's own reading is its only one.
 inline constexpr char kSteamInputHiddenPadsName[] = "SDL_GAMECONTROLLER_IGNORE_DEVICES";
 inline constexpr char kSteamInputHiddenPads[] = "0x045e/0x028e";

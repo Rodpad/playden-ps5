@@ -153,6 +153,21 @@ int main(int argc, char** argv) {
     CHECK(shipped.values.at("touchpad_hold").value == "mouse" && shipped.values.at("touchpad_hold").available &&
           shipped.values.at("touchpad_hold").source == ValueSource::kRecipe);
     CHECK(hl2.defaults.erase("touchpad_hold") == 1);
+    // Its controller support is a Steam Input layout, which only the emulator answers. Not locked: a player who had
+    // "Change anyway" on keeps the value they chose, and anyone can go back to the game's own files.
+    const auto features = [&](const std::map<std::string, std::string>& player) {
+      CHECK(BuildEffectiveSettings(hl2, nullptr, player, touchpad_kit, &shipped, &why));
+      const auto& row = shipped.values.at("steam_features");
+      CHECK(!row.locked && !row.unlocked);
+      return row.value;
+    };
+    CHECK(features({}) == "emulate" && features({{"resolution", "1280x720"}}) == "emulate");
+    CHECK(features({{"steam_features", "game"}, {"unlock.steam_features", "on"}}) == "game");
+    CHECK(features({{"steam_features", "game"}}) == "game");
+    // A shipped recipe that names no Steam features keeps the game's own files, locked.
+    CHECK(hl2.defaults.erase("steam_features") == 1);
+    CHECK(BuildEffectiveSettings(hl2, nullptr, {}, touchpad_kit, &shipped, &why));
+    CHECK(shipped.values.at("steam_features").value == "game" && shipped.values.at("steam_features").locked);
   }
   // What the kit's template must provide is read and written back (UnmetRecipeRequirements checks it).
   CHECK(hl2.requirements == (std::map<std::string, std::string>{{"audio", "ps5"}}));
@@ -187,8 +202,8 @@ int main(int argc, char** argv) {
         "graphics", "d3d12", "d3d12_feature_level", "pixel_shader_waves", "frame_latency", "reported_gpu", "amd_gpu_services",
         "reported_vram",
         "steam_library_path", "steam_network", "steam_input", "windows_version", "text_scale",
-        "locale", "system_locale", "cpu_topology", "address_space", "cpu", "network_adapters", "subpage_fixes", "logging",
-        "environment", "program_folder", "program_arguments", "arguments", "architecture", "dll_overrides",
+        "locale", "system_locale", "cpu_topology", "thread_scheduling", "address_space", "cpu", "network_adapters",
+        "subpage_fixes", "logging", "environment", "program_folder", "program_arguments", "arguments", "architecture", "dll_overrides",
         "library_overrides", "registry_dll_overrides"};
     CHECK(ids == expected);
     for (std::size_t index = 1; index < SettingsCatalogue().size(); ++index)
@@ -2147,6 +2162,40 @@ int main(int argc, char** argv) {
       CHECK(!settings.values.at("cpu").available);
       CHECK(RenderProsperoProfile(hl2, settings, target, &profile, &reason));
       CHECK(profile.text.find("cpu =") == std::string::npos);
+      // Thread turn-taking: Off by default, which writes nothing (the title then decides for a program it knows). On
+      // writes true, next to the version; Off over a recipe that turns it on writes false.
+      {
+        const auto turns = [&](const GameRecipe& game, const std::map<std::string, std::string>& overrides,
+                               const KitCapabilities& with) {
+          CHECK(BuildEffectiveSettings(game, nullptr, overrides, with, &settings, &error));
+          CHECK(RenderProsperoProfile(game, settings, target, &profile, &reason));
+          CHECK(TitleTakes(profile.text));
+          return profile.text;
+        };
+        CHECK(turns(pe64, {}, v2).find("thread_scheduling") == std::string::npos);
+        CHECK(Value(settings, "thread_scheduling") == "off" && settings.values.at("thread_scheduling").available);
+        const auto on = turns(pe64, {{"thread_scheduling", "on"}}, v2);
+        CHECK(on.find("\n[runtime]\nversion = 2\nthread_scheduling = true\n") != std::string::npos);
+        CHECK(CheckProsperoProfile(on, &reason, {.runtime_version = true}));
+        CHECK(!CheckProsperoProfile(on, &reason, {.runtime_locale = true}));  // [runtime] without version 2
+        auto not_a_flag = on;
+        not_a_flag.replace(not_a_flag.find("thread_scheduling = true"), 24, "thread_scheduling = on");
+        CHECK(!CheckProsperoProfile(not_a_flag, &reason, {.runtime_version = true}));
+        CHECK(turns(hl2, {{"thread_scheduling", "on"}}, v2).find("thread_scheduling = true\n") != std::string::npos);
+        auto recipe = pe64;
+        recipe.defaults["thread_scheduling"] = "on";
+        CHECK(turns(recipe, {}, v2).find("thread_scheduling = true\n") != std::string::npos);
+        CHECK(!settings.values.at("thread_scheduling").locked);
+        CHECK(turns(recipe, {{"thread_scheduling", "off"}}, v2).find("thread_scheduling = false\n") != std::string::npos);
+        // A title from before profile version 2 keeps the choice for its update; a kit without it closes the row.
+        CHECK(turns(recipe, {}, KitForTitleRuntime(v2, false)).find("thread_scheduling") == std::string::npos);
+        CHECK(settings.values.at("thread_scheduling").waits_for_update &&
+              settings.values.at("thread_scheduling").after_update == "on");
+        auto old_kit = v2;
+        old_kit.profile_version_2 = false;
+        CHECK(turns(recipe, {}, old_kit).find("thread_scheduling") == std::string::npos);
+        CHECK(!settings.values.at("thread_scheduling").available);
+      }
       // A runtime that takes 4096-byte arguments also takes a profile up to 16384 bytes, with short arguments too.
       CHECK(BuildEffectiveSettings(hl2, nullptr, {}, lae, &settings, &error) && settings.long_profile);
       CHECK(BuildEffectiveSettings(hl2, nullptr, {}, every, &settings, &error) && !settings.long_profile);
@@ -3644,9 +3693,21 @@ int main(int argc, char** argv) {
   std::vector<SettingsPreset> loaded_presets;
   std::vector<GameRecipe> loaded_recipes;
   CHECK(LoadSettingsData((source / "runtime").string(), &loaded_presets, &loaded_recipes, &reason));
-  CHECK(loaded_presets.size() == 4 && loaded_recipes.size() == 16 && loaded_recipes.front().app_id == 220 &&
-        loaded_recipes.back().id == "steam-1868140-davethediver-v1");
+  CHECK(loaded_presets.size() == 4 && loaded_recipes.size() == 17 && loaded_recipes.front().app_id == 220 &&
+        loaded_recipes.back().id == "steam-362890-blackmesa-v1");
   CHECK(!LoadSettingsData((source / "missing").string(), &loaded_presets, &loaded_recipes, &reason));
+  // Black Mesa's default menu doesn't draw. Its -oldgameui is one of the arguments the game needs, so a share carries it
+  // and the player's own Extra arguments are added to it.
+  {
+    const auto& black_mesa = loaded_recipes.back();
+    EffectiveSettings chosen;
+    SettingsError why;
+    CHECK(black_mesa.app_id == 362890 && black_mesa.launch_entries.at(0).executable == "bms.exe");
+    CHECK(BuildEffectiveSettings(black_mesa, nullptr, {{"extra_arguments", "-novid"}}, KitCapabilities{}, &chosen, &why));
+    CHECK(Value(chosen, "arguments").find("-oldgameui") != std::string::npos && Value(chosen, "extra_arguments") == "-novid");
+    CHECK(BuildCommunityRecipe(black_mesa, chosen, playden::GameRef::Steam(362890), "Black Mesa").recipe.arguments.find("-oldgameui") !=
+          std::string::npos);
+  }
   // FINAL FANTASY VII REBIRTH (#1297): Steam starts it with -dx11, which stops with a fatal error, and with -dx12 it asks
   // D3D12CreateDevice for feature level 12_2. Its recipe starts -dx12 on vkd3d-proton at 12_2; every other vkd3d-proton
   // game keeps Playden's 12_0.

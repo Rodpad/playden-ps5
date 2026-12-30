@@ -400,7 +400,9 @@ const Installation* find_installation(const State& state, GameId id) {
 bool is_installed(const State& state, GameId id) {
     const auto found = std::find_if(state.installations.begin(), state.installations.end(),
                                     [id](const Installation& installation) { return installation.game_id == id; });
-    return found != state.installations.end() && found->installed_bytes > 0;
+    // The same rule the tiles use (view.cpp): a live installation is installed even when its size isn't known (its
+    // install record names none, or its drive is absent and the registry has none). The fixture's 0 bytes: not installed.
+    return found != state.installations.end() && (found->installed_bytes > 0 || !state.simulation_mode);
 }
 
 // The game's files are gone but its PS5 title is still on the console (#1167): Uninstall removes the title.
@@ -2307,7 +2309,7 @@ std::vector<GameId> Simulation::manage_list(ManageTab tab) const {
         // Runtimes: games whose title a newer kit left behind or that need a repair, and those only Recreate can fix.
         if (runtimes) {
             const auto runtime = state_.runtime_games.find(id);
-            if (!runtime_work(id) && (runtime == state_.runtime_games.end() || !runtime->second.setup_other_kit)) continue;
+            if (!runtime_work(id) && (runtime == state_.runtime_games.end() || !runtime->second.needs_recreate())) continue;
         }
         // Updates: installed games whose update or new DLC their store told of; their size is the download (an
         // unknown one sorts last).
@@ -2385,7 +2387,7 @@ std::string Simulation::manage_blocker(ManageTab tab, GameId id) const {
         if (!installation || !installation->available || !volume || !volume->available)
             return "Drive disconnected: connect it to update";
         const auto runtime = state_.runtime_games.find(id);
-        if (runtime != state_.runtime_games.end() && runtime->second.setup_other_kit)
+        if (runtime != state_.runtime_games.end() && runtime->second.needs_recreate())
             return "Needs Recreate bottle: open the game to do it";
         if (runtime != state_.runtime_games.end() && runtime->second.moving)
             return "Moving: press Play on the game to finish";
@@ -8681,16 +8683,18 @@ bool Simulation::scenario(const std::string& name) {
             begin_publisher_sign_in("rockstar", {});
             auto& sign_in = state_.publishers.sign_in;
             const auto step = name.substr(std::min<std::size_t>(name.size(), 18));
-            sign_in.state = step == "connected" ? SignIn::Connected : step == "checking" ? SignIn::Checking
+            sign_in.state = step == "getting-pack" ? SignIn::GettingPack : step == "connected" ? SignIn::Connected : step == "checking" ? SignIn::Checking
                 : step == "signed-in" ? SignIn::SignedIn : step == "refused" ? SignIn::Refused
                 : step == "expired" ? SignIn::Expired : step == "no-network" ? SignIn::NoNetwork
                 : step == "failed" ? SignIn::Failed : SignIn::Waiting;
             if (sign_in.state == SignIn::SignedIn) sign_in.display = "FixturePlayer";
+            if (sign_in.state == SignIn::GettingPack) sign_in.message = "Downloading the Rockstar Games pack · 40%";
             if (sign_in.state == SignIn::Refused) sign_in.message = "That sign-in has expired. Sign in on your phone again.";
             if (sign_in.state == SignIn::Failed) sign_in.message = "Playden couldn't open the sign-in page (no free port).";
-            if (sign_in.state == SignIn::Expired || sign_in.state == SignIn::NoNetwork) sign_in.address.clear();
-            if (sign_in.state != SignIn::Waiting && sign_in.state != SignIn::Connected && sign_in.state != SignIn::Checking &&
-                sign_in.state != SignIn::SignedIn)
+            if (sign_in.state == SignIn::Expired || sign_in.state == SignIn::NoNetwork || sign_in.state == SignIn::GettingPack)
+                sign_in.address.clear();
+            if (sign_in.state != SignIn::GettingPack && sign_in.state != SignIn::Waiting &&
+                sign_in.state != SignIn::Connected && sign_in.state != SignIn::Checking && sign_in.state != SignIn::SignedIn)
                 state_.navigation.focus_key = "publisher-retry";
             if (sign_in.state == SignIn::SignedIn) state_.navigation.focus_key = "publisher-done";
         } else {
@@ -10506,6 +10510,8 @@ void Simulation::rebuild_view() {
                         item.subtitle = runtime && runtime->status == "No runtime kit" ? "Needs a usable runtime kit."
                                       : runtime && runtime->setup_other_kit
                                           ? "Setup was started with an earlier version of the runtime kit. Use Recreate bottle to finish it; saves are kept."
+                                      : runtime && runtime->title_missing
+                                          ? "The game's PS5 title was deleted. Use Recreate bottle to make it again; saves are kept."
                                           : "Already up to date.";
                     else if (!updating && !closed) item.subtitle = closed_reason;
                     else if (!updating && !runtime->can_prepare && !busy) item.subtitle = "Wait for the game's setup to finish.";
@@ -10543,6 +10549,11 @@ void Simulation::rebuild_view() {
                     runtime && runtime->status == "Needs recovery") {
                     item.enabled = false;
                     item.subtitle = "Finish the PS5 title's recovery first, or use Recreate bottle.";
+                }
+                if ((kind == MaintenanceKind::Repair || kind == MaintenanceKind::RegisterAgain ||
+                     kind == MaintenanceKind::RepairPublisher) && runtime && runtime->title_missing) {
+                    item.enabled = false;
+                    item.subtitle = "The game's PS5 title was deleted. Use Recreate bottle to make it again.";
                 }
             } else if (action_key.rfind("volume-", 0) == 0) {
                 item.kind = RowKind::Volume;
@@ -11120,6 +11131,8 @@ void Simulation::rebuild_view() {
             ? "Playden can't find this PS5 on a network. Connect it to Wi-Fi or a network cable, then try again."
             : sign_in.state == SignIn::Expired ? "Codes work for ten minutes. Get a new one to sign in."
             : sign_in.state == SignIn::Failed ? (sign_in.message.empty() ? "Playden couldn't open the sign-in page." : sign_in.message)
+            : sign_in.state == SignIn::GettingPack
+                ? "Signing in needs the " + name + " pack. The code shows here once the pack is ready."
             : "Your phone or computer needs to be on the same network as this PS5.";
         if (open || sign_in.state == SignIn::SignedIn) {
             // A sign-in the player copies from the publisher's page reads like GOG's.
@@ -11140,6 +11153,7 @@ void Simulation::rebuild_view() {
         switch (sign_in.state) {
         case SignIn::Idle:
         case SignIn::Starting: status.title = "Opening the sign-in page…"; break;
+        case SignIn::GettingPack: status.title = sign_in.message; break;
         case SignIn::Waiting: status.title = "Waiting for the page to open"; break;
         case SignIn::Connected: status.title = "Page opened"; break;
         case SignIn::Checking: status.title = "Checking your " + name + " account"; break;
@@ -11422,8 +11436,9 @@ void Simulation::rebuild_view() {
                                 play.value.clear();
                                 play.enabled = true;
                             }
-                            // Finish setup would fail as before over a title or bottle an earlier kit made: make it again.
-                            if (value.setup_other_kit) {
+                            // Finish setup would fail as before over a title or bottle an earlier kit made, and Play over a
+                            // title that was deleted: make it again.
+                            if (value.needs_recreate()) {
                                 play.title = "Recreate bottle…";
                                 play.action = "prep-recreate-" + ToKey(game->id);
                                 play.value = value.maintenance_running ? "Working…" : std::string{};
@@ -11646,6 +11661,8 @@ void Simulation::rebuild_view() {
             else if (waiting) hint = game->title + " is on Home soon, or once you quit Playden.";
             else if (status == "Registration pending") hint = "The PS5 hasn't confirmed " + game->title + " yet.";
             else if (status == "Removal incomplete") hint = "Removing " + game->title + " from the PS5 Home screen stopped partway.";
+            else if (runtime && runtime->title_missing)
+                hint = "The game's PS5 title was deleted. Recreate bottle makes it again; saves and settings are kept.";
             else if (status == "Needs repair") hint = "Some of " + game->title + "'s setup files changed.";
             else if (status == "No runtime kit") hint = "Playden needs its runtime kit to set up games.";
             else if (physx_message) {
@@ -14394,7 +14411,7 @@ void Simulation::activate() {
         } else if (key.rfind("prep-attn-", 0) == 0) {
             const auto runtime = state_.runtime_games.find(selected.game_id);
             // A setup an earlier kit left fails the same way on every Try again: the bottle is made again instead.
-            if (runtime != state_.runtime_games.end() && runtime->second.setup_other_kit)
+            if (runtime != state_.runtime_games.end() && runtime->second.needs_recreate())
                 actions.push_back("prep-recreate-" + id);
             else if (runtime != state_.runtime_games.end() && runtime->second.can_prepare && !runtime->second.awaiting_registration)
                 actions.push_back("prep-retry-" + id);
@@ -14458,7 +14475,7 @@ void Simulation::activate() {
         // so this doesn't wait for the console's answer on whether the game runs, as Maintenance's rows do.
         const auto id = key_id(std::string_view(action_name).substr(std::strlen("prep-recreate-")));
         const auto runtime = state_.runtime_games.find(id);
-        if (!live() || runtime == state_.runtime_games.end() || !runtime->second.setup_other_kit ||
+        if (!live() || runtime == state_.runtime_games.end() || !runtime->second.needs_recreate() ||
             runtime->second.maintenance_running)
             return;
         const auto* known = find_game(state_, id);

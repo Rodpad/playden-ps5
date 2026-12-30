@@ -74,6 +74,7 @@ add_library(playden_steam_cm_codec STATIC
     "${CMAKE_SOURCE_DIR}/src/runtime/my_templates.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/recipe_ini.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/recipe_files.cpp"
+    "${CMAKE_SOURCE_DIR}/src/runtime/game_migrations.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/kit_version.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/community_rules.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/recipe_choice.cpp"
@@ -844,6 +845,9 @@ if(BUILD_TESTING)
     add_executable(homebrew_publisher_accounts_test tests/homebrew_publisher_accounts_test.cpp)
     target_link_libraries(homebrew_publisher_accounts_test PRIVATE playden_homebrew_controller)
     add_test(NAME homebrew_publisher_accounts COMMAND homebrew_publisher_accounts_test)
+    add_executable(homebrew_publisher_sign_in_wiring_test tests/homebrew_publisher_sign_in_wiring_test.cpp)
+    target_link_libraries(homebrew_publisher_sign_in_wiring_test PRIVATE playden_homebrew_controller playden_runtime_artifact_hash)
+    add_test(NAME homebrew_publisher_sign_in_wiring COMMAND homebrew_publisher_sign_in_wiring_test "${CMAKE_SOURCE_DIR}/runtime")
     add_executable(runtime_dotnet_heap_test tests/runtime_dotnet_heap_test.cpp)
     target_link_libraries(runtime_dotnet_heap_test PRIVATE playden_runtime_steamworks)
     add_test(NAME runtime_dotnet_heap COMMAND runtime_dotnet_heap_test)
@@ -853,6 +857,17 @@ if(BUILD_TESTING)
     add_executable(runtime_recipe_files_test tests/runtime_recipe_files_test.cpp)
     target_link_libraries(runtime_recipe_files_test PRIVATE playden_steam_cm_codec)
     add_test(NAME runtime_recipe_files COMMAND runtime_recipe_files_test)
+    add_executable(runtime_game_migrations_test tests/runtime_game_migrations_test.cpp)
+    target_link_libraries(runtime_game_migrations_test PRIVATE playden_steam_cm_codec)
+    add_test(NAME runtime_game_migrations COMMAND runtime_game_migrations_test)
+    # The same with the console's path handling (no descriptor-relative calls), on the host.
+    add_executable(runtime_game_migrations_native_policy_test tests/runtime_game_migrations_test.cpp
+        "${CMAKE_SOURCE_DIR}/src/runtime/game_migrations.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/managed_directory.cpp")
+    target_include_directories(runtime_game_migrations_native_policy_test PRIVATE "${CMAKE_SOURCE_DIR}/src")
+    target_compile_features(runtime_game_migrations_native_policy_test PRIVATE cxx_std_17)
+    target_compile_definitions(runtime_game_migrations_native_policy_test PRIVATE PLAYDEN_PLATFORM_PS5=1 PLAYDEN_TEST_AT_UNAVAILABLE=1)
+    add_test(NAME runtime_game_migrations_native_policy COMMAND runtime_game_migrations_native_policy_test)
     # Inject failures only at the POSIX I/O boundary of this test's production
     # compilation; the shipped settings implementation has ordinary syscalls.
     add_executable(runtime_settings_publication_test tests/runtime_settings_publication_test.cpp)
@@ -1026,6 +1041,7 @@ if(BUILD_TESTING)
     add_test(NAME native_package_identity COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_native_package_identity.py")
     add_test(NAME console_remove_all COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_console_remove_all.py")
     add_test(NAME console_kit_upload COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_console_kit_upload.py")
+    add_test(NAME payload_startup COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_payload_startup.py")
     add_test(NAME collect_logs COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_collect_logs.py")
     add_test(NAME kit_module_diff COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_kit_module_diff.py")
     add_test(NAME build_kit_cross COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_build_kit_cross.py")
