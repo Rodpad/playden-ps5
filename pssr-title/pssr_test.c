@@ -16,6 +16,11 @@
 #include <unistd.h>
 #include "radv_ps5_pssr.h"
 #include "pw_psml_ps5.h"
+#include "pw_data_mount.h"
+#include <dirent.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <ucontext.h>
 
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vk_icdGetInstanceProcAddr(VkInstance, const char *);
 VKAPI_ATTR void VKAPI_CALL radv_ps5_CmdSetCheckpoint(VkCommandBuffer, const void *);
@@ -27,7 +32,7 @@ int sceKernelAllocateDirectMemory(int64_t, int64_t, size_t, size_t, int, int64_t
 int sceKernelReleaseDirectMemory(int64_t, size_t);
 
 #define LOG_PATH "/app0/pssr-test.txt"
-enum { MODES = 4 };
+enum { MODES = 3 };
 static FILE *out;
 static int mode, fails, passed;
 static const char *volatile step = "start";
@@ -524,7 +529,7 @@ static bool full_test(void)
    begin(); radv_ps5_CmdSetCheckpoint(cb, &call); vkEndCommandBuffer(cb);
    say("query: 0x%08x", (unsigned)call.result);
    if (call.result) { fails++; return false; }
-   if (mode == 3) {
+   if (mode) {
       if (!make(1920, 1080, 3840, 2160)) return false;
       const struct setup s = {"4K first", {1, 1}, {1, 1}, 1, {0, 0}, RADV_PS5_PSSR_REVERSE_DEPTH, 1, 2};
       return sequence(&s, true).status == 0;
@@ -540,7 +545,6 @@ static bool full_test(void)
       if (r.status) return false;
       if (r.psnr > best) { best = r.psnr; jx = signs[i][0]; jy = signs[i][1]; }
    }
-   if (passed) return true; /* the rest is known; this mode only had to start */
    say("BEST jitter = sample offset * (%+.0f, %+.0f)", jx, jy);
    const struct setup still[] = {
       {"still, best, saved", {jx, jy}, {1, 1}, 1, {0, 0}, R, 1, 32}, {"still, one frame", {jx, jy}, {1, 1}, 1, {0, 0}, R, 1, 1},
@@ -592,36 +596,70 @@ static bool full_test(void)
    return true;
 }
 
+/* What the library may open: its own path in the sandbox, and the console's. */
+static void look(const char *when)
+{
+   static const char *const paths[] = {"/app0", "/data", "/system/common/psml_package", "/system/common/lib", "/mnt/sandbox/FAKE78990_000/app0"};
+   for (unsigned i = 0; i < sizeof paths / sizeof *paths; i++) say("%s: %s %s", when, paths[i], access(paths[i], F_OK) ? "no" : "yes");
+   DIR *d = opendir("/");
+   if (!d) { say("%s: / not listed", when); return; }
+   for (struct dirent *e; (e = readdir(d));) {
+      char p[400];
+      snprintf(p, sizeof p, "/%s/common/psml_package", e->d_name);
+      if (!access(p, F_OK)) say("%s: %s yes", when, p);
+   }
+   closedir(d);
+}
+static void crashed(int s, siginfo_t *i, void *c)
+{
+   (void)c;
+   say("CRASH signal %d at address %p in step %s, functions[0] %p, functions[7] %p", s, i->si_addr, step, psml() ? psml()[0] : NULL, psml() ? psml()[7] : NULL);
+   say("MODE %d CRASHED", mode);
+   next_mode();
+}
+static void elevate(void)
+{
+   at("elevate");
+   look("before");
+   /* It asks the console's payload loader, so only when whoever runs the test put this file there. */
+   if (access("/app0/elevate.txt", F_OK)) { say("not elevated: no elevate.txt"); return; }
+   PwDataMountResult m;
+   const int rc = pw_data_mount_request(&m);
+   say("elevate: %d, before %d, helper %d errno %d, after %d", rc, m.elevated_before, m.helper_completed, m.helper_errno, m.elevated_after);
+   look("after");
+}
 int main(void)
 {
    mode = read_number("/app0/pssr-next.txt");
    if (mode < 0 || mode >= MODES) mode = 0;
    out = fopen(LOG_PATH, mode ? "a" : "w");
    write_number("/app0/pssr-next.txt", mode + 1);
-   if (freopen("/app0/pssr-stdout.txt", mode ? "a" : "w", stdout)) setvbuf(stdout, NULL, _IOLBF, 0);
-   if (freopen("/app0/pssr-stderr.txt", mode ? "a" : "w", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
-   fprintf(stderr, "---- mode %d\n", mode);
-   static const char *const names[MODES] = {"version 8 first", "memory type 11", "memory type 10", "4K context first"};
+   /* All in one file, in the order it was written: the library says on stdout when it loads its network. */
+   if (freopen(LOG_PATH, "a", stdout)) setvbuf(stdout, NULL, _IOLBF, 0);
+   if (freopen(LOG_PATH, "a", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
+   static const char *const names[MODES] = {"started, then elevated", "elevated, then started, as the game did", "started, shared requirement asked, then elevated"};
    say("PSSRTEST mode %d: %s", mode, names[mode]);
    step_at = time(NULL);
    pthread_t w; pthread_create(&w, NULL, watchdog, NULL);
-   passed = mode ? read_number("/app0/pssr-passed.txt") : 0;
-   if (!mode) unlink("/app0/pssr-passed.txt");
-   /* The variants only matter while nothing passes. */
-   if (passed) { say("skipped: the full test has passed"); next_mode(); }
+   struct sigaction sa = {.sa_sigaction = crashed, .sa_flags = SA_SIGINFO};
+   sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL); sigaction(SIGILL, &sa, NULL);
    at("library");
    pw_psml_ps5_preload("/app0/sce_sys/param.json", psml_log);
+   if (mode == 1) elevate();
+   at("bind and start");
    pw_psml_ps5_bind("/app0/sce_module", psml_log);
+   if (!psml()) pw_psml_ps5_bind("/mnt/sandbox/FAKE78990_000/app0/sce_module", psml_log);
    if (!psml()) { say("no functions"); next_mode(); }
-   if (!mode) { unlink("/app0/pssr-at.txt"); unlink("/app0/pssr-skip.txt"); }
-   put_between();
+   if (mode == 2) {
+      struct requirement need = {0};
+      struct shared_param shared = {.w = 3840, .h = 2160};
+      const int e = ((int (*)(void *, const void *))psml()[1])(&need, &shared);
+      say("shared requirement: 0x%08x, %llu blocks", (unsigned)e, (unsigned long long)need.count);
+   }
+   if (mode != 1) elevate();
    at("agc");
    agc("8", 8, 0);
-   if (mode == 1) setenv("RADV_PS5_PSSR_MEMORY_TYPE", "11", 1);
-   if (mode == 2) setenv("RADV_PS5_PSSR_MEMORY_TYPE", "10", 1);
-   bool ok = vulkan_open() && full_test();
-   if (ok) write_number("/app0/pssr-passed.txt", 1);
-   
+   const bool ok = vulkan_open() && full_test();
    say("MODE %d %s, %d failures", mode, ok ? "PASSED" : "FAILED", fails);
    next_mode();
 }

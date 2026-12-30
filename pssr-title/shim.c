@@ -28,3 +28,5 @@ void radv_ps5_CmdSetCheckpoint(void*cb,const void*m){(void)cb;struct radv_ps5_ps
  if(c->op==3){uint32_t n;((int(*)(void*,uint32_t*))t[6])(ctx,&n);struct{uint32_t*w;uint32_t n;}s={w,n};
   struct dp p={{d,d,d,d,c->exposure.image?d:0,0},1,0,0,c->render_width,c->render_height,{c->jitter[0],c->jitter[1]},{c->motion_scale[0],c->motion_scale[1]},{0,0},{c->near_plane,c->far_plane},{c->flags>>2&1},c->flags&3};
   c->result=((int(*)(void*,void*,void*))t[7])(ctx,&s,&p);}}
+#include "pw_data_mount.h"
+int pw_data_mount_request(PwDataMountResult*d){*d=(PwDataMountResult){.helper_completed=1,.elevated_after=1};return 0;}
