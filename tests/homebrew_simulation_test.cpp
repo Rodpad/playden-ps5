@@ -5153,7 +5153,7 @@ constexpr const char* kSettingsKeys =
     "settings-title-store settings-heading-community settings-account-link settings-share-as settings-ask-after-games settings-recipe-votes "
     "settings-sharing-reset "
     "settings-heading-installed-games settings-installed settings-game-updates settings-import "
-    "settings-heading-saves-and-data settings-cloud-saves settings-kept "
+    "settings-heading-saves-and-data settings-cloud-saves settings-open-after-game settings-kept "
     "settings-storage settings-content-language settings-download-server settings-downloads-slow "
     "settings-web-access settings-web-browsers "
     "settings-heading-playden-updates settings-update settings-beta-updates settings-heading-runtime-kit settings-runtime "

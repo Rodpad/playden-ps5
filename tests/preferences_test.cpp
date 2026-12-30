@@ -270,6 +270,15 @@ void SignInMethodPersistsAndVersionThreeOpensQr() {
   preferences.usb_ethernet = true;
   Check(store.Save(preferences).ok() && store.Load().preferences.usb_ethernet && !storage.Read("usb-ethernet-off.v1").ok(),
         "turning the USB adapter back on survives restart");
+  // Open Playden when a game closes: off by default, in a file of its own.
+  Check(!store.Load().preferences.open_after_game && !storage.Read("open-after-game-on.v1").ok(),
+        "opening Playden after a game is off by default");
+  preferences.open_after_game = true;
+  Check(store.Save(preferences).ok() && store.Load().preferences.open_after_game && storage.Read("open-after-game-on.v1").ok(),
+        "turning it on survives restart");
+  preferences.open_after_game = false;
+  Check(store.Save(preferences).ok() && !store.Load().preferences.open_after_game && !storage.Read("open-after-game-on.v1").ok(),
+        "and so does turning it off");
   const std::string version_four =
       "version=4\nreduce_motion=0\ntitle_store_suffix=0\ncloud_saves_auto=1\nsteam_sign_in_password=1\n";
   Check(storage.WriteAtomic("preferences.conf", playden::Bytes(version_four.begin(), version_four.end())).ok(),

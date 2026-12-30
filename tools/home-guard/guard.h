@@ -18,7 +18,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#define GUARD_VERSION 1
+#define GUARD_VERSION 2
 // Next to the USB Ethernet daemon's ports, on 127.0.0.1 only: one request per connection, one line.
 // "status" is answered "home-guard=<GUARD_VERSION>\n", "quit" too, and ends the guard.
 #define GUARD_PORT 9193
@@ -26,6 +26,12 @@
 #define GUARD_USERS_DIR GUARD_STATE_DIR "/title-users"
 // "<title ID> <PS5 user ID, 8 hex digits> <unix time>\n": the start Playden goes on with.
 #define GUARD_REQUEST_PATH GUARD_STATE_DIR "/home-start"
+// GUARD_AFTER_GAME_DIR/<PS5 user ID, 8 hex digits> is there while that user has Settings › Saves › "Open Playden when a
+// game closes" on: the guard then opens Playden once a game of Playden's has closed, and Playden uploads its saves as
+// it starts. Playden does not run while a game does, so nothing else can upload them then.
+#define GUARD_AFTER_GAME_DIR GUARD_STATE_DIR "/after-game"
+// No app in front for this long after a game: it closed, and nothing else was started in its place.
+#define GUARD_GONE_MS 1500
 #define GUARD_LOG_PATH "/data/playden/logs/home-guard.log"
 
 #define GUARD_NO_USER 0u
@@ -38,6 +44,8 @@ struct guard_state {
     int app_id;        // the game or app in front at the last look
     char title[10];    // the title last sent to Playden, and when
     int64_t sent_ms;
+    int game_id;       // a game of Playden's that runs, 0 when none does
+    int64_t gone_ms;   // since when no app is in front after it, 0 while it runs
 };
 
 static inline int guard_game_title(const char *title)
@@ -84,6 +92,30 @@ static inline int guard_redirect(struct guard_state *state, const char *title, u
     if (!strcmp(state->title, title) && now_ms - state->sent_ms < GUARD_AGAIN_MS) return 0;
     memcpy(state->title, title, 10);
     state->sent_ms = now_ms;
+    return 1;
+}
+
+// Whether a game of Playden's closed and left the console with no app: asked at every look, before guard_new_app.
+// A game followed by another app says nothing: that app is not to be closed for Playden.
+static inline int guard_game_closed(struct guard_state *state, int app_id, int64_t now_ms)
+{
+    if (!state->game_id) return 0;
+    if (app_id == state->game_id) {
+        state->gone_ms = 0;
+        return 0;
+    }
+    if (app_id > 0) {
+        state->game_id = 0;
+        state->gone_ms = 0;
+        return 0;
+    }
+    if (!state->gone_ms) {
+        state->gone_ms = now_ms ? now_ms : 1;
+        return 0;
+    }
+    if (now_ms - state->gone_ms < GUARD_GONE_MS) return 0;
+    state->game_id = 0;
+    state->gone_ms = 0;
     return 1;
 }
 

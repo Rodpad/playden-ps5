@@ -1360,6 +1360,7 @@ struct State {
     std::string content_language{playden::steam::kDefaultContentLanguage};
     bool downloads_slow_network = false;  // 8 download pieces at a time instead of 4 (Settings › Downloads)
     bool usb_ethernet = true;  // downloads through a USB Ethernet adapter when there is one (Settings › Downloads)
+    bool open_after_game = false;  // Playden opens when a game closes, and uploads its saves (Settings › Saves and data)
     // Empty: Steam default (Steam's order); kFastestDownloadServer: Fastest (raced at each download); otherwise
     // the chosen provider's stable identifier.
     std::string download_server;

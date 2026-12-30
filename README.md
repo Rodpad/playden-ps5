@@ -52,6 +52,10 @@ private Windows environment and its own tile on the PS5 Home screen.
   Steam can't be reached you can still play, and the saves go up later, after a check that the Cloud has nothing
   newer. Playden keeps the last five copies of each side from before it replaced them, and Saves can restore one.
   Each game has an **Enable Cloud Saves** switch in Saves, and Settings turns the automatic sync off for all games.
+  Playden does not run while a game does, so a game's saves upload when Playden next opens; with Settings › Games ›
+  **Open Playden when a game closes** on (off by default), Playden comes back by itself after a game and uploads them
+  then. **Replace with Cloud saves** in Saves puts back what Steam Cloud holds, and keeps the saves on the console as
+  a copy first.
 - **Switch Steam accounts without signing in again.** Settings › Accounts › Steam › Switch account lists the accounts
   that signed in on this console, and changes to the one you pick. Signing out forgets only that account's sign-in.
 - **Saves per Steam account.** On a console shared by several Steam accounts, each account sees and syncs only its

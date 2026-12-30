@@ -17,6 +17,8 @@ constexpr char kPreferencesPath[] = "preferences.conf";
 constexpr char kCloudSavesOnPath[] = "cloud-saves-on.v1";
 // Present once the USB Ethernet adapter was turned off (Preferences::usb_ethernet is on without it).
 constexpr char kUsbEthernetOffPath[] = "usb-ethernet-off.v1";
+// Present while "Open Playden when a game closes" is on (Preferences::open_after_game).
+constexpr char kOpenAfterGamePath[] = "open-after-game-on.v1";
 constexpr char kDamagedPreferencesPath[] = "preferences.conf.damaged";
 
 std::string ToString(const Bytes& bytes) {
@@ -132,6 +134,7 @@ PreferencesStore::PreferencesStore(Storage& storage) : storage_(storage) {}
 PreferencesLoadResult PreferencesStore::Load() const {
   auto result = LoadFile();
   result.preferences.usb_ethernet = !storage_.Read(kUsbEthernetOffPath).ok();
+  result.preferences.open_after_game = storage_.Read(kOpenAfterGamePath).ok();
   // Automatic Cloud saves are on unless the player turned them off in this version or a later one: the file beside the
   // preferences says the switch was made. A file that can't be read keeps its own diagnostics and is not written over.
   const bool usable = result.status == PreferencesLoadStatus::kLoaded || result.status == PreferencesLoadStatus::kDefaultMissing;
@@ -311,6 +314,12 @@ Result<void> PreferencesStore::Save(const Preferences& preferences) const {
     const std::string off = "1\n";
     const auto kept = preferences.usb_ethernet ? storage_.Remove(kUsbEthernetOffPath)
                                                : storage_.WriteAtomic(kUsbEthernetOffPath, Bytes(off.begin(), off.end()));
+    if (!kept.ok()) return kept;
+  }
+  if (written.ok() && storage_.Read(kOpenAfterGamePath).ok() != preferences.open_after_game) {
+    const std::string on = "1\n";
+    const auto kept = preferences.open_after_game ? storage_.WriteAtomic(kOpenAfterGamePath, Bytes(on.begin(), on.end()))
+                                                  : storage_.Remove(kOpenAfterGamePath);
     if (!kept.ok()) return kept;
   }
   // What is saved from here on is the player's own choice.

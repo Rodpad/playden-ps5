@@ -2667,6 +2667,16 @@ void usb_ethernet_setting() {
     activate(model, "settings-usb-ethernet");
     check(find_row(model, "settings-usb-ethernet")->selected && model.ExportPreferences().usb_ethernet,
           "and on again");
+    // Open Playden when a game closes: off unless the player turns it on.
+    const auto* after = find_row(model, "settings-open-after-game");
+    check(after && after->title == "Open Playden when a game closes" && !after->selected &&
+              !model.ExportPreferences().open_after_game,
+          "opening Playden after a game is off by default");
+    activate(model, "settings-open-after-game");
+    check(find_row(model, "settings-open-after-game")->selected && model.ExportPreferences().open_after_game,
+          "the toggle turns it on");
+    activate(model, "settings-open-after-game");
+    check(!find_row(model, "settings-open-after-game")->selected && !model.ExportPreferences().open_after_game, "and off again");
     const std::string fall = " Falling back to the PS5's built-in ethernet or Wi-Fi.";
     check(text({}) == "Starting the USB adapter. Using the PS5's built-in ethernet or Wi-Fi until it is ready.", "starting");
     check(text({"starting", "", "RTL8156B", "0bda:8156"}) ==
@@ -2746,7 +2756,7 @@ void live_storage_section_and_installed_games() {
     };
     check(keys_in("Games") == std::vector<std::string>{"settings-heading-installed-games", "settings-installed",
                                                       "settings-game-updates", "settings-import",
-                                                      "settings-heading-saves-and-data", "settings-cloud-saves",
+                                                      "settings-heading-saves-and-data", "settings-cloud-saves", "settings-open-after-game",
                                                       "settings-kept"},
           "Games: installed games with their updates and Import, then saves and data; no PS5 titles heading without a row");
     check(keys_in("Accounts") == std::vector<std::string>{"settings-heading-stores", "settings-account", "settings-signout",

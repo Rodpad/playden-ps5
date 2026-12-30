@@ -1667,6 +1667,7 @@ int main() {
         };
         usb_ethernet_config.set_route = [](std::uint16_t port) { playden::steam::SharedDownloadRoute().SetProxyPort(port); };
         usb_ethernet_config.log = [](const std::string& line) { playden::app::AppendLogLine(log_root, "install.log", line); };
+        std::optional<bool> open_after_game;  // as last written for the Home guard
         playden::ps5::UsbEthernet usb_ethernet(std::move(usb_ethernet_config));
         usb_ethernet.Start();
         // Installed games' records, for their updates. Set before the controller asks for details; its
@@ -2061,6 +2062,14 @@ int main() {
             if (simulation.PreferencesLoaded()) {
                 downloads_slow_network.store(simulation.state().downloads_slow_network);
                 usb_ethernet.SetEnabled(simulation.state().usb_ethernet);
+                // For the Home guard, which opens Playden after a game for the PS5 user who turned this on.
+                if (const bool after = simulation.state().open_after_game; open_after_game != std::optional<bool>(after) &&
+                    ps5_user != playden::runtime::kNoPs5User) {
+                    const bool kept = playden::runtime::SetOpenAfterGame(paths.runtime_data_root + "/runtime-state", ps5_user, after);
+                    playden::app::AppendLogLine(log_root, "launch.log", std::string("open after game ") + (after ? "on" : "off") +
+                                                                            (kept ? "" : " not-saved"));
+                    open_after_game = after;
+                }
                 const auto usb = usb_ethernet.Snapshot();
                 simulation.ApplyLiveUsbEthernet({usb.state, usb.detail, usb.chip, usb.usb_id, usb.link_mbps, usb.ip,
                                                  playden::steam::SharedDownloadRoute().Resting(), usb.shared});

@@ -167,6 +167,17 @@ void RemoveTitleUser(const fs::path& state_root, const std::string& title_id) {
   if (GameTitle(title_id)) (void)Storage((state_root / kTitleUsersFolder).string()).Remove(title_id);
 }
 
+bool SetOpenAfterGame(const fs::path& state_root, Ps5UserId user, bool on) {
+  if (user == kNoPs5User || user == kUnclaimedPs5User) return false;
+  const auto folder = state_root / "after-game";
+  if (!on) {
+    const auto removed = Storage(folder.string()).Remove(Ps5UserText(user));
+    return removed.ok() || removed.error() == StorageError::kNotFound;
+  }
+  if (!Storage(folder.string()).EnsureRootDirectory().ok()) return false;
+  return WriteText(folder, Ps5UserText(user), "1\n");
+}
+
 std::optional<std::string> TakeHomeStart(const fs::path& state_root, Ps5UserId user, std::int64_t unix_now) {
   const auto text = ReadText(state_root, kHomeStartFile);
   if (!text) return std::nullopt;

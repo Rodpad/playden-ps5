@@ -112,6 +112,13 @@ void TitleUsers() {
   CHECK(!WriteTitleUser(state.root, "FAKE78001", {kNoPs5User, ""}));
   RemoveTitleUser(state.root, "FAKE78001");
   CHECK(!ReadTitleUser(state.root, "FAKE78001"));
+  // The file the guard looks for is the one Playden writes.
+  CHECK(std::string(GUARD_AFTER_GAME_DIR) == std::string(GUARD_STATE_DIR) + "/after-game");
+  CHECK(SetOpenAfterGame(state.root, kLuke, false) && !std::filesystem::exists(state.root / "after-game" / Ps5UserText(kLuke)));
+  CHECK(SetOpenAfterGame(state.root, kLuke, true) && std::filesystem::exists(state.root / "after-game" / Ps5UserText(kLuke)));
+  CHECK(!std::filesystem::exists(state.root / "after-game" / Ps5UserText(kWife)));
+  CHECK(SetOpenAfterGame(state.root, kLuke, false) && !std::filesystem::exists(state.root / "after-game" / Ps5UserText(kLuke)));
+  CHECK(!SetOpenAfterGame(state.root, kNoPs5User, true));
   // The guard reads what Playden writes, where it writes it.
   CHECK(std::string(GUARD_USERS_DIR) == std::string(GUARD_STATE_DIR) + "/title-users");
   CHECK(WriteTitleUser(state.root, "FAKE78002", {kWife, key}));
@@ -154,6 +161,19 @@ void GuardDecisions() {
   CHECK(!guard_redirect(&state, "FAKE78001", kLuke, kWife, 20000));  // never in a loop
   CHECK(guard_redirect(&state, "FAKE78002", kLuke, kWife, 20000));
   CHECK(guard_redirect(&state, "FAKE78002", GUARD_NOBODY, kLuke, 60000));
+  // A game that closed and left no app: Playden opens, once, after a moment. Another app in its place is left alone.
+  guard_state played{};
+  CHECK(!guard_game_closed(&played, 0, 1000));  // no game ran
+  played.game_id = 9;
+  CHECK(!guard_game_closed(&played, 9, 1000));
+  CHECK(!guard_game_closed(&played, 0, 2000));
+  CHECK(!guard_game_closed(&played, 9, 2500));  // back in front: it never closed
+  CHECK(!guard_game_closed(&played, 0, 3000) && !guard_game_closed(&played, 0, 3000 + GUARD_GONE_MS - 1));
+  CHECK(guard_game_closed(&played, 0, 3000 + GUARD_GONE_MS));
+  CHECK(!guard_game_closed(&played, 0, 9000));  // once
+  played.game_id = 9;
+  CHECK(!guard_game_closed(&played, 0, 10000) && !guard_game_closed(&played, 12, 10100));
+  CHECK(!guard_game_closed(&played, 0, 20000) && !guard_game_closed(&played, 0, 30000));
 }
 
 void GuardKeptRunning() {

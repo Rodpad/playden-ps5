@@ -148,19 +148,42 @@ static void send_to_playden(int app_id, const char *title, uint32_t user)
     if (rc & 0x80000000u) notify("This game is set up for another PS5 user. Open Playden and start it from there.");
 }
 
+// Whether this PS5 user wants Playden opened when a game closes.
+static int after_game(uint32_t user)
+{
+    char path[128];
+
+    if (user == GUARD_NO_USER || user == GUARD_NOBODY) return 0;
+    snprintf(path, sizeof path, GUARD_AFTER_GAME_DIR "/%08x", (unsigned)user);
+    return access(path, F_OK) == 0;
+}
+
 static void look(struct guard_state *state)
 {
     const int app_id = sceSystemServiceGetAppIdOfRunningBigApp();
     char title[32] = "";
     uint32_t placed, user;
 
+    if (guard_game_closed(state, app_id, now_ms())) {
+        user = user_in_front();
+        if (after_game(user)) {
+            const uint32_t rc = open_playden(user);
+
+            say("game closed: open Playden rc=0x%08x", (unsigned)rc);
+        }
+    }
     if (!guard_new_app(state, app_id)) return;
     if (sceSystemServiceGetAppTitleId(app_id, title) != 0) return;
     title[sizeof title - 1] = '\0';
     if (!guard_game_title(title)) return;
     placed = placed_user(title);
     user = user_in_front();
-    if (guard_redirect(state, title, placed, user, now_ms())) send_to_playden(app_id, title, user);
+    if (guard_redirect(state, title, placed, user, now_ms())) {
+        send_to_playden(app_id, title, user);
+        return;
+    }
+    state->game_id = app_id;
+    state->gone_ms = 0;
 }
 
 static int listen_here(void)

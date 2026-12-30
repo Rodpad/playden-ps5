@@ -81,6 +81,9 @@ struct Preferences {
   // a file of its own, so preferences.conf stays one that other Playden builds read. On unless turned off: without a
   // supported adapter it changes nothing.
   bool usb_ethernet = true;
+  // Settings › Saves and data › Open Playden when a game closes: Playden comes back by itself after a game, and uploads
+  // the game's saves as it starts (tools/home-guard). Kept in a file of its own, as usb_ethernet is. Off unless turned on.
+  bool open_after_game = false;
 };
 
 enum class PreferencesLoadStatus {

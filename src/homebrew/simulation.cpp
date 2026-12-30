@@ -6183,7 +6183,7 @@ playden::Preferences Simulation::ExportPreferences() const {
             state_.web_access, state_.content_language, state_.hide_run_once_help, state_.hide_launcher_help,
             state_.runtime_prompt_kit, state_.recipe_votes, state_.sharing_explained, state_.share_name,
             state_.reports_explained, state_.share_as, state_.ask_after_games, state_.steam_invisible,
-            state_.steam_online_notice, state_.nightly_updates, state_.usb_ethernet};
+            state_.steam_online_notice, state_.nightly_updates, state_.usb_ethernet, state_.open_after_game};
 }
 
 void Simulation::apply_organization_snapshot(const playden::OrganizationSnapshot& snapshot) {
@@ -6527,6 +6527,7 @@ bool Simulation::ApplyPreferences(PersistenceLoadToken token,
         state_.nightly_updates = loaded.preferences.nightly_updates;
         state_.downloads_slow_network = loaded.preferences.downloads_slow_network;
         state_.usb_ethernet = loaded.preferences.usb_ethernet;
+        state_.open_after_game = loaded.preferences.open_after_game;
         state_.download_server = loaded.preferences.download_server;
         state_.web_access = loaded.preferences.web_access;
         state_.stay_signed_in = loaded.preferences.steam_stay_signed_in;
@@ -6928,6 +6929,7 @@ bool Simulation::record_live_persistence() {
                                       after_preferences.steam_sign_in_password != captured_preferences_.steam_sign_in_password ||
                                       after_preferences.downloads_slow_network != captured_preferences_.downloads_slow_network ||
                                       after_preferences.usb_ethernet != captured_preferences_.usb_ethernet ||
+                                      after_preferences.open_after_game != captured_preferences_.open_after_game ||
                                       after_preferences.download_server != captured_preferences_.download_server ||
                                       after_preferences.web_access != captured_preferences_.web_access ||
                                       after_preferences.beta_updates != captured_preferences_.beta_updates ||
@@ -6970,6 +6972,7 @@ bool Simulation::record_live_persistence() {
                 state_.nightly_updates = captured_preferences_.nightly_updates;
                 state_.downloads_slow_network = captured_preferences_.downloads_slow_network;
                 state_.usb_ethernet = captured_preferences_.usb_ethernet;
+                state_.open_after_game = captured_preferences_.open_after_game;
                 state_.download_server = captured_preferences_.download_server;
                 state_.web_access = captured_preferences_.web_access;
                 state_.stay_signed_in = captured_preferences_.steam_stay_signed_in;
@@ -12341,6 +12344,11 @@ void Simulation::rebuild_view() {
             cloud.selected = state_.cloud_saves_auto;
             cloud.subtitle = state_.cloud_saves_auto ? "Before Play, after each game and when Playden starts."
                                                      : "Off: saves move only when you choose Sync in Saves.";
+            auto& after = add("settings-open-after-game", RowKind::Toggle, "Open Playden when a game closes", "toggle-open-after-game");
+            after.selected = state_.open_after_game;
+            after.subtitle = state_.open_after_game
+                ? "Playden comes back after a game and uploads its saves then."
+                : "Off: a game's saves upload the next time you open Playden.";
         }
         if (live() || !state_.leftover_titles.empty()) {
             // Saves and settings kept from uninstalled games, and PS5 titles no game uses now (Playden lost its record,
@@ -16161,6 +16169,7 @@ void Simulation::activate() {
     }
     else if (action_name == "toggle-motion") { state_.reduced_motion = !state_.reduced_motion; save_profile(); }
     else if (action_name == "toggle-title-store") { state_.title_store_suffix = !state_.title_store_suffix; save_profile(); }
+    else if (action_name == "toggle-open-after-game") { state_.open_after_game = !state_.open_after_game; save_profile(); }
     else if (action_name == "toggle-cloud-saves") { state_.cloud_saves_auto = !state_.cloud_saves_auto; save_profile(); }
     else if (action_name == "toggle-steam-online-notice" && live() && rt::OnlineSteamEnabled()) {
         state_.steam_online_notice = !state_.steam_online_notice;

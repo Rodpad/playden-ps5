@@ -57,6 +57,9 @@ struct TitleUser {
 std::optional<TitleUser> ReadTitleUser(const std::filesystem::path& state_root, const std::string& title_id);
 bool WriteTitleUser(const std::filesystem::path& state_root, const std::string& title_id, const TitleUser& user);
 void RemoveTitleUser(const std::filesystem::path& state_root, const std::string& title_id);
+// Settings › Saves › "Open Playden when a game closes", for the guard: on while the user's file is there
+// (GUARD_AFTER_GAME_DIR). False when it could not be made or removed.
+bool SetOpenAfterGame(const std::filesystem::path& state_root, Ps5UserId user, bool on);
 
 // The game home-guard.elf sent to Playden, to be started once this user's saves and account are in place. The request
 // is gone after this; one that is old or another user's is dropped.
