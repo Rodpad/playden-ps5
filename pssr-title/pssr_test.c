@@ -1,0 +1,453 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* PSSR on the console without a game: RADV with libScePsml, one mode a process, everything logged beside the title. */
+#define VK_NO_PROTOTYPES
+#include <vulkan/vulkan.h>
+#include <immintrin.h>
+#include <math.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include "radv_ps5_pssr.h"
+#include "pw_psml_ps5.h"
+
+VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vk_icdGetInstanceProcAddr(VkInstance, const char *);
+VKAPI_ATTR void VKAPI_CALL radv_ps5_CmdSetCheckpoint(VkCommandBuffer, const void *);
+int sceAgcInit(uintptr_t, uint32_t);
+int sceKernelDebugOutText(int, const char *);
+int sceSystemServiceLoadExec(const char *, char *const[]);
+int sceSysmoduleGetModuleHandleInternal(uint32_t, int32_t *);
+int sceKernelDlsym(int32_t, const char *, void **);
+int64_t sceKernelGetDirectMemorySize(void);
+int sceKernelAllocateDirectMemory(int64_t, int64_t, size_t, size_t, int, int64_t *);
+int sceKernelReleaseDirectMemory(int64_t, size_t);
+
+#define LOG_PATH "/app0/pssr-test.txt"
+enum { MODES = 7 };
+static FILE *out;
+static int mode, fails, passed;
+static const char *volatile step = "start";
+static volatile time_t step_at;
+
+static void say(const char *f, ...)
+{
+   char line[900], text[1000];
+   va_list a;
+   va_start(a, f);
+   vsnprintf(line, sizeof line, f, a);
+   va_end(a);
+   struct timespec t;
+   clock_gettime(CLOCK_MONOTONIC, &t);
+   snprintf(text, sizeof text, "[m%d %ld.%03ld] %s\n", mode, (long)t.tv_sec, t.tv_nsec / 1000000, line);
+   sceKernelDebugOutText(0, text);
+   if (out) { fputs(text, out); fflush(out); fsync(fileno(out)); }
+}
+static void psml_log(const char *l) { say("title: %s", l); }
+static void at(const char *s) { step = s; step_at = time(NULL); say("step %s", s); }
+static void write_number(const char *p, int n) { FILE *f = fopen(p, "w"); if (f) { fprintf(f, "%d\n", n); fflush(f); fsync(fileno(f)); fclose(f); } }
+static int read_number(const char *p) { int n = 0; FILE *f = fopen(p, "r"); if (f) { if (fscanf(f, "%d", &n) != 1) n = 0; fclose(f); } return n; }
+
+static void next_mode(void)
+{
+   if (mode + 1 >= MODES) {
+      unlink("/app0/pssr-next.txt");
+      say("PSSRTEST done");
+      /* A title that ends its own process is reported as a crash. */
+      sceSystemServiceLoadExec("exit", NULL);
+      sleep(20);
+      _exit(0);
+   }
+   char *const arguments[] = {NULL};
+   say("next mode: LoadExec 0x%08x", (unsigned)sceSystemServiceLoadExec("/app0/eboot.bin", arguments));
+   sleep(10);
+   _exit(0);
+}
+static void *watchdog(void *x)
+{
+   (void)x;
+   for (;;) {
+      sleep(1);
+      if (step_at && time(NULL) - step_at > 40) { say("TIMEOUT in step %s", step); step_at = 0; next_mode(); }
+   }
+   return NULL;
+}
+
+/* ---- libScePsml, directly */
+struct requirement { uint64_t bytes, alignment, count; };
+struct block { uint64_t offset, bytes; };
+struct shared_param { uint32_t profile, flags; const struct block *blocks; uint64_t count; uint16_t w, h; uint32_t zero[9]; };
+struct context_param { uint64_t zero0; void *shared; const struct block *blocks; uint64_t count; const char *name; uint16_t w, h; uint32_t zero[9]; };
+static void *const *psml(void) { const char *t = getenv("PW_PSML_FUNCTIONS"); return t ? (void *const *)(uintptr_t)strtoull(t, NULL, 16) : NULL; }
+static int psml_init(void)
+{
+   if (!psml()) return -99;
+   const int r = ((int (*)(void))psml()[0])();
+   say("scePsmlMfsr2Init: 0x%08x", (unsigned)r);
+   return r;
+}
+static void agc(const char *what, uintptr_t a, uint32_t b) { say("sceAgcInit(%s): 0x%08x", what, (unsigned)sceAgcInit(a, b)); }
+static void agc_sweep(void)
+{
+   char line[600] = ""; size_t n = 0;
+   for (unsigned v = 0; v <= 20; v++) n += (size_t)snprintf(line + n, sizeof line - n, " %u:%08x", v, (unsigned)sceAgcInit(v, 0));
+   say("sceAgcInit sweep:%s", line);
+}
+static void requirement_sweep(void)
+{
+   static const uint16_t sizes[][2] = {{3840, 2160}, {1920, 1080}, {7680, 4320}, {0, 0}, {2560, 1440}};
+   for (unsigned p = 0; p < 4; p++)
+      for (unsigned i = 0; i < 5; i++)
+         for (unsigned f = 0; f < 2; f++) {
+            struct requirement r = {0};
+            struct shared_param s = {.profile = p, .flags = f, .w = sizes[i][0], .h = sizes[i][1]};
+            const int e = ((int (*)(void *, const void *))psml()[1])(&r, &s);
+            if (e == 0 || (p == 0 && f == 0)) say("shared need profile %u flags %u %ux%u: 0x%08x  %llx %llx %llu", p, f, s.w, s.h, (unsigned)e, (unsigned long long)r.bytes, (unsigned long long)r.alignment, (unsigned long long)r.count);
+         }
+}
+/* Shared resources and a context made here, over memory types and ways to name a block, when the driver's own fail. */
+static void direct_create(void)
+{
+   static const int types[] = {0, 1, 3, 10, 12, 11};
+   for (unsigned t = 0; t < 6; t++) {
+      struct requirement r = {0};
+      struct shared_param s = {.w = 3840, .h = 2160};
+      int e = ((int (*)(void *, const void *))psml()[1])(&r, &s);
+      if (e || !r.count || r.count > 4096) { say("direct: need 0x%08x count %llu", (unsigned)e, (unsigned long long)r.count); return; }
+      int64_t base = -1;
+      e = sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), r.bytes * r.count, r.alignment, types[t], &base);
+      say("direct: type %d, %llu blocks: allocate 0x%08x at %llx", types[t], (unsigned long long)r.count, (unsigned)e, (long long)base);
+      if (e) continue;
+      struct block *b = calloc(r.count, sizeof *b);
+      for (uint64_t i = 0; i < r.count; i++) b[i] = (struct block){(uint64_t)base + i * r.bytes, r.bytes};
+      s.blocks = b; s.count = r.count;
+      void *shared = NULL;
+      at("direct shared");
+      e = ((int (*)(void **, const void *))psml()[2])(&shared, &s);
+      say("direct: type %d CreateSharedResources 0x%08x %p", types[t], (unsigned)e, shared);
+      if (e) { sceKernelReleaseDirectMemory(base, r.bytes * r.count); free(b); continue; }
+      struct context_param c = {.shared = shared, .name = "test", .w = 1920, .h = 1080};
+      struct requirement n = {0};
+      e = ((int (*)(void *, const void *))psml()[3])(&n, &c);
+      say("direct: context need 0x%08x  %llx %llx %llu", (unsigned)e, (unsigned long long)n.bytes, (unsigned long long)n.alignment, (unsigned long long)n.count);
+      return;
+   }
+}
+
+/* ---- Vulkan */
+static VkInstance inst;
+static VkPhysicalDevice pd;
+static VkDevice dev;
+static VkQueue queue;
+static VkCommandPool pool;
+static VkCommandBuffer cb;
+static VkFence fence;
+static VkPhysicalDeviceMemoryProperties mem;
+static PFN_vkGetDeviceProcAddr gdpa;
+#define DEV(X) X(vkCreateImage) X(vkGetImageMemoryRequirements) X(vkAllocateMemory) X(vkBindImageMemory) X(vkCreateBuffer) \
+   X(vkGetBufferMemoryRequirements) X(vkBindBufferMemory) X(vkMapMemory) X(vkCreateCommandPool) X(vkAllocateCommandBuffers) \
+   X(vkBeginCommandBuffer) X(vkEndCommandBuffer) X(vkResetCommandBuffer) X(vkGetDeviceQueue) X(vkQueueSubmit) X(vkCreateFence) \
+   X(vkWaitForFences) X(vkResetFences) X(vkCmdPipelineBarrier) X(vkCmdCopyBufferToImage) X(vkCmdCopyImageToBuffer) X(vkCmdClearColorImage)
+#define DECL(n) static PFN_##n n;
+DEV(DECL)
+
+static bool vulkan_open(void)
+{
+   at("vulkan open");
+   PFN_vkCreateInstance create = (PFN_vkCreateInstance)vk_icdGetInstanceProcAddr(NULL, "vkCreateInstance");
+   VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_3};
+   VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app};
+   int e = create(&ici, NULL, &inst);
+   if (e) { say("vkCreateInstance %d", e); return false; }
+#define INST(n) PFN_##n n = (PFN_##n)vk_icdGetInstanceProcAddr(inst, #n)
+   INST(vkEnumeratePhysicalDevices); INST(vkCreateDevice); INST(vkGetPhysicalDeviceMemoryProperties); INST(vkGetPhysicalDeviceProperties);
+   gdpa = (PFN_vkGetDeviceProcAddr)vk_icdGetInstanceProcAddr(inst, "vkGetDeviceProcAddr");
+   uint32_t n = 1;
+   e = vkEnumeratePhysicalDevices(inst, &n, &pd);
+   if (e < 0 || !n) { say("no Vulkan device (%d, %u)", e, n); return false; }
+   VkPhysicalDeviceProperties props;
+   vkGetPhysicalDeviceProperties(pd, &props);
+   vkGetPhysicalDeviceMemoryProperties(pd, &mem);
+   const float one = 1;
+   VkDeviceQueueCreateInfo q = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueCount = 1, .pQueuePriorities = &one};
+   VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount = 1, .pQueueCreateInfos = &q};
+   e = vkCreateDevice(pd, &dci, NULL, &dev);
+   say("device %s: vkCreateDevice %d", props.deviceName, e);
+   if (e) return false;
+#define LOAD(n) n = (PFN_##n)gdpa(dev, #n); if (!n) { say("no " #n); return false; }
+   DEV(LOAD)
+   vkGetDeviceQueue(dev, 0, 0, &queue);
+   VkCommandPoolCreateInfo pci = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT};
+   vkCreateCommandPool(dev, &pci, NULL, &pool);
+   VkCommandBufferAllocateInfo cai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = pool, .commandBufferCount = 1};
+   vkAllocateCommandBuffers(dev, &cai, &cb);
+   VkFenceCreateInfo fci = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+   vkCreateFence(dev, &fci, NULL, &fence);
+   return true;
+}
+static uint32_t memory_type(uint32_t bits, VkMemoryPropertyFlags want)
+{
+   for (uint32_t i = 0; i < mem.memoryTypeCount; i++)
+      if ((bits >> i & 1) && (mem.memoryTypes[i].propertyFlags & want) == want) return i;
+   return (uint32_t)__builtin_ctz(bits);
+}
+struct image { VkImage image; uint32_t w, h; VkFormat format; VkImageAspectFlags aspect; uint32_t texel; VkBuffer buffer; void *data; };
+static struct image image(VkFormat f, uint32_t w, uint32_t h, uint32_t texel, VkImageUsageFlags usage, VkImageAspectFlags aspect)
+{
+   struct image i = {.w = w, .h = h, .format = f, .aspect = aspect, .texel = texel};
+   VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = f, .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = 1,
+      .usage = usage | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
+   int e = vkCreateImage(dev, &ci, NULL, &i.image);
+   VkMemoryRequirements r; vkGetImageMemoryRequirements(dev, i.image, &r);
+   VkDeviceMemory m;
+   VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = r.size, .memoryTypeIndex = memory_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
+   e |= vkAllocateMemory(dev, &ai, NULL, &m); e |= vkBindImageMemory(dev, i.image, m, 0);
+   VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = (VkDeviceSize)w * h * texel, .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+   e |= vkCreateBuffer(dev, &bi, NULL, &i.buffer);
+   vkGetBufferMemoryRequirements(dev, i.buffer, &r);
+   ai.allocationSize = r.size;
+   ai.memoryTypeIndex = memory_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+   e |= vkAllocateMemory(dev, &ai, NULL, &m); e |= vkBindBufferMemory(dev, i.buffer, m, 0); e |= vkMapMemory(dev, m, 0, VK_WHOLE_SIZE, 0, &i.data);
+   if (e) { say("image %ux%u format %d: %d", w, h, f, e); fails++; }
+   memset(i.data, 0, (size_t)w * h * texel);
+   return i;
+}
+static void barrier(VkImageLayout from, const struct image *i, unsigned n)
+{
+   VkImageMemoryBarrier b[8];
+   for (unsigned k = 0; k < n; k++)
+      b[k] = (VkImageMemoryBarrier){VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+         .oldLayout = from, .newLayout = VK_IMAGE_LAYOUT_GENERAL, .image = i[k].image, .subresourceRange = {i[k].aspect, 0, 1, 0, 1}};
+   vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, n, b);
+}
+static void begin(void) { VkCommandBufferBeginInfo b = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}; vkResetCommandBuffer(cb, 0); vkBeginCommandBuffer(cb, &b); }
+static double now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
+static bool finish(double *ms)
+{
+   int e = vkEndCommandBuffer(cb);
+   VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb};
+   const double t = now_ms();
+   if (!e) e = vkQueueSubmit(queue, 1, &si, fence);
+   const int s = e;
+   if (!e) e = vkWaitForFences(dev, 1, &fence, VK_TRUE, UINT64_C(8000000000));
+   if (ms) *ms = now_ms() - t;
+   if (e) { say("GPU: submit %d wait %d", s, e); fails++; return false; }
+   vkResetFences(dev, 1, &fence);
+   return true;
+}
+static void copy(const struct image *i, bool up)
+{
+   VkBufferImageCopy r = {.imageSubresource = {i->aspect, 0, 0, 1}, .imageExtent = {i->w, i->h, 1}};
+   if (up) vkCmdCopyBufferToImage(cb, i->buffer, i->image, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
+   else vkCmdCopyImageToBuffer(cb, i->image, VK_IMAGE_LAYOUT_GENERAL, i->buffer, 1, &r);
+}
+
+/* ---- the picture test */
+static struct image img[5]; /* output, colour, motion, depth, exposure */
+static struct radv_ps5_pssr_call call;
+static uint32_t RW, RH, OW, OH;
+static struct radv_ps5_pssr_image named(const struct image *i) { return (struct radv_ps5_pssr_image){(uint64_t)(uintptr_t)i->image, i->format, i->aspect}; }
+
+/* Detail finer than a rendered pixel, in output pixels. */
+static float scene(float x, float y)
+{
+   const float dx = x - 0.5f * (float)OW, dy = y - 0.5f * (float)OH;
+   const float zone = 0.5f + 0.5f * sinf((dx * dx + dy * dy) * (2.2f / (float)OH));
+   const float bars = sinf(x * 1.9f + 0.3f * y) > 0 ? 0.85f : 0.15f;
+   const int cell = ((int)floorf(x / 160) + (int)floorf(y / 160)) & 1;
+   return 0.05f + 0.9f * (cell ? zone : 0.5f * bars + 0.25f);
+}
+static void half4(uint16_t *p, float r, float g, float b, float a) { _mm_storel_epi64((__m128i *)p, _mm_cvtps_ph(_mm_setr_ps(r, g, b, a), 0)); }
+static float half1(uint16_t h) { return _mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128(h))); }
+static float halton(int i, int b) { float f = 1, r = 0; while (i > 0) { f /= (float)b; r += f * (float)(i % b); i /= b; } return r; }
+
+struct result { double psnr, mean, truth; int status; };
+struct setup { const char *name; float js[2], ms[2], units; /* 0: render pixels, scale 1; 1: 0..1, scale the size; 2: 0..1, scale 1 */
+   float pan[2]; uint32_t flags; int exposure; int frames; };
+
+static struct result sequence(const struct setup *s, bool save)
+{
+   struct result r = {0};
+   const float up = (float)OW / (float)RW;
+   at(s->name);
+   for (int f = 0; f < s->frames; f++) {
+      const float sx = halton(f % 32 + 1, 2) - 0.5f, sy = halton(f % 32 + 1, 3) - 0.5f; /* where in its pixel the sample is */
+      const float ox = s->pan[0] * (float)f, oy = s->pan[1] * (float)f;                 /* the picture has moved by this, rendered pixels */
+      uint16_t *c = img[1].data, *m = img[2].data;
+      const float mx = -s->pan[0] * s->ms[0] / (s->units != 0 ? (float)RW : 1), my = -s->pan[1] * s->ms[1] / (s->units != 0 ? (float)RH : 1);
+      uint16_t mv[4]; half4(mv, mx, my, 0, 0);
+      for (uint32_t y = 0; y < RH; y++)
+         for (uint32_t x = 0; x < RW; x++) {
+            const float v = scene(((float)x + 0.5f + sx - ox) * up, ((float)y + 0.5f + sy - oy) * up);
+            half4(c + 4 * (y * RW + x), v, v, v, 1);
+            memcpy(m + 2 * (y * RW + x), mv, 4);
+         }
+      float *d = img[3].data; if (f == 0) for (uint32_t k = 0; k < RW * RH; k++) d[k] = 0.5f;
+      *(float *)img[4].data = s->exposure == 2 ? 2.0f : 1.0f;
+      begin();
+      if (f == 0) barrier(VK_IMAGE_LAYOUT_UNDEFINED, img, 5);
+      for (int k = 1; k < 5; k++) copy(&img[k], true);
+      if (f == 0) { VkClearColorValue cc = {{7, 7, 7, 7}}; VkImageSubresourceRange g = {1, 0, 1, 0, 1}; vkCmdClearColorImage(cb, img[0].image, VK_IMAGE_LAYOUT_GENERAL, &cc, 1, &g); }
+      barrier(VK_IMAGE_LAYOUT_GENERAL, img, 5);
+      call.op = RADV_PS5_PSSR_OP_DISPATCH; call.result = -1;
+      call.output = named(&img[0]); call.color = named(&img[1]); call.motion = named(&img[2]); call.depth = named(&img[3]);
+      call.exposure = s->exposure ? named(&img[4]) : (struct radv_ps5_pssr_image){0};
+      call.output_width = OW; call.output_height = OH; call.render_width = RW; call.render_height = RH;
+      call.jitter[0] = sx * s->js[0]; call.jitter[1] = sy * s->js[1];
+      call.motion_scale[0] = s->units == 1 ? (float)RW : 1; call.motion_scale[1] = s->units == 1 ? (float)RH : 1;
+      call.pre_exposure = 1; call.flags = s->flags | (f == 0 ? RADV_PS5_PSSR_RESET : 0);
+      radv_ps5_CmdSetCheckpoint(cb, &call);
+      r.status = call.result;
+      barrier(VK_IMAGE_LAYOUT_GENERAL, img, 1);
+      if (f + 1 == s->frames) copy(&img[0], false);
+      if (r.status) { say("%s: dispatch 0x%08x", s->name, (unsigned)r.status); finish(NULL); fails++; return r; }
+      double ms;
+      if (!finish(&ms)) { r.status = -1; return r; }
+      if (f == 0) say("%s: first dispatch done, %.2f ms", s->name, ms);
+   }
+   const uint16_t *o = img[0].data;
+   const float ox = s->pan[0] * (float)(s->frames - 1), oy = s->pan[1] * (float)(s->frames - 1);
+   double e = 0; uint64_t n = 0, untouched = 0, bad = 0;
+   float lo = 1e9f, hi = -1e9f;
+   for (uint32_t y = OH / 8; y < OH * 7 / 8; y++)
+      for (uint32_t x = OW / 8; x < OW * 7 / 8; x++) {
+         const float v = half1(o[4 * (y * OW + x)]), t = scene((float)x + 0.5f - ox * up, (float)y + 0.5f - oy * up);
+         if (!isfinite(v)) { bad++; continue; }
+         if (v == 7.0f) untouched++;
+         if (v < lo) lo = v;
+         if (v > hi) hi = v;
+         e += (double)(v - t) * (v - t); r.mean += v; r.truth += t; n++;
+      }
+   if (n) { r.mean /= (double)n; r.truth /= (double)n; r.psnr = 10 * log10((double)n / (e + 1e-12)); }
+   say("RESULT %-28s psnr %6.2f mean %.4f (picture %.4f) range %.3f..%.3f untouched %llu bad %llu alpha %.2f", s->name, r.psnr, r.mean, r.truth, lo, hi,
+       (unsigned long long)untouched, (unsigned long long)bad, half1(o[4 * (OH / 2 * OW + OW / 2) + 3]));
+   if (save) {
+      for (int k = 0; k < 2; k++) {
+         FILE *p = fopen(k ? "/app0/pssr-input.pgm" : "/app0/pssr-output.pgm", "wb");
+         if (!p) continue;
+         const uint32_t w = k ? RW : OW, h = k ? RH : OH; const uint16_t *q = img[k].data;
+         fprintf(p, "P5\n%u %u\n255\n", w, h);
+         uint8_t *line = malloc(w);
+         for (uint32_t y = 0; y < h; y++) { for (uint32_t x = 0; x < w; x++) { float v = half1(q[4 * (y * w + x)]); line[x] = (uint8_t)(v <= 0 || !isfinite(v) ? 0 : v >= 1 ? 255 : v * 255); } fwrite(line, 1, w, p); }
+         free(line); fclose(p);
+      }
+   }
+   return r;
+}
+static bool make(uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh)
+{
+   RW = rw; RH = rh; OW = ow; OH = oh;
+   at("context");
+   begin();
+   call.op = RADV_PS5_PSSR_OP_CREATE; call.output_width = ow; call.output_height = oh; call.result = -1; call.context = 0;
+   radv_ps5_CmdSetCheckpoint(cb, &call);
+   vkEndCommandBuffer(cb);
+   say("create %ux%u: 0x%08x", ow, oh, (unsigned)call.result);
+   if (call.result) { fails++; return false; }
+   at("images");
+   img[0] = image(VK_FORMAT_R16G16B16A16_SFLOAT, ow, oh, 8, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+   img[1] = image(VK_FORMAT_R16G16B16A16_SFLOAT, rw, rh, 8, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+   img[2] = image(VK_FORMAT_R16G16_SFLOAT, rw, rh, 4, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+   img[3] = image(VK_FORMAT_D32_SFLOAT, rw, rh, 4, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
+   img[4] = image(VK_FORMAT_R32_SFLOAT, 1, 1, 4, 0, VK_IMAGE_ASPECT_COLOR_BIT);
+   return true;
+}
+static bool full_test(void)
+{
+   call = (struct radv_ps5_pssr_call){.magic = RADV_PS5_PSSR_MAGIC, .version = RADV_PS5_PSSR_VERSION, .size = sizeof call, .result = -1};
+   at("query");
+   begin(); radv_ps5_CmdSetCheckpoint(cb, &call); vkEndCommandBuffer(cb);
+   say("query: 0x%08x", (unsigned)call.result);
+   if (call.result) { fails++; return false; }
+   at("requirements"); requirement_sweep();
+   if (!make(960, 540, 1920, 1080)) { direct_create(); return false; }
+   const uint32_t R = RADV_PS5_PSSR_REVERSE_DEPTH, A = RADV_PS5_PSSR_AUTO_EXPOSURE;
+   float jx = 1, jy = 1; double best = -1e9;
+   static const float signs[4][2] = {{1, 1}, {-1, -1}, {1, -1}, {-1, 1}};
+   static const char *const jn[4] = {"still, jitter +x +y", "still, jitter -x -y", "still, jitter +x -y", "still, jitter -x +y"};
+   for (int i = 0; i < (passed ? 1 : 4); i++) {
+      const struct setup s = {jn[i], {signs[i][0], signs[i][1]}, {1, 1}, 1, {0, 0}, R, 1, 24};
+      const struct result r = sequence(&s, i == 0);
+      if (r.status) return false;
+      if (r.psnr > best) { best = r.psnr; jx = signs[i][0]; jy = signs[i][1]; }
+   }
+   if (passed) return true; /* the rest is known; this mode only had to start */
+   say("BEST jitter = sample offset * (%+.0f, %+.0f)", jx, jy);
+   const struct setup still[] = {
+      {"still, best, saved", {jx, jy}, {1, 1}, 1, {0, 0}, R, 1, 32}, {"still, one frame", {jx, jy}, {1, 1}, 1, {0, 0}, R, 1, 1},
+      {"still, jitter not told", {0, 0}, {1, 1}, 1, {0, 0}, R, 1, 24}, {"still, depth not reversed", {jx, jy}, {1, 1}, 1, {0, 0}, 0, 1, 24},
+      {"still, auto exposure", {jx, jy}, {1, 1}, 1, {0, 0}, R | A, 0, 24}, {"still, auto and image", {jx, jy}, {1, 1}, 1, {0, 0}, R | A, 1, 24},
+      {"still, exposure 2", {jx, jy}, {1, 1}, 1, {0, 0}, R, 2, 24}};
+   for (unsigned i = 0; i < sizeof still / sizeof *still; i++) if (sequence(&still[i], i == 0).status) return false;
+   float mx = 1, my = 1; best = -1e9;
+   static const char *const mn[4] = {"pan, motion to previous", "pan, motion from previous", "pan, x to, y from", "pan, x from, y to"};
+   for (int i = 0; i < 4; i++) {
+      const struct setup s = {mn[i], {jx, jy}, {signs[i][0], signs[i][1]}, 1, {3.3f, 2.2f}, R, 1, 24};
+      const struct result r = sequence(&s, false);
+      if (r.status) return false;
+      if (r.psnr > best) { best = r.psnr; mx = signs[i][0]; my = signs[i][1]; }
+   }
+   say("BEST motion = to previous * (%+.0f, %+.0f)", mx, my);
+   const struct setup pan[] = {{"pan, pixels, scale 1", {jx, jy}, {mx, my}, 0, {3.3f, 2.2f}, R, 1, 24}, {"pan, 0..1, scale 1", {jx, jy}, {mx, my}, 2, {3.3f, 2.2f}, R, 1, 24}};
+   for (unsigned i = 0; i < 2; i++) if (sequence(&pan[i], false).status) return false;
+   if (!make(1920, 1080, 3840, 2160)) return false;
+   const struct setup big = {"4K from 1080p", {jx, jy}, {mx, my}, 1, {0, 0}, R, 1, 3};
+   if (sequence(&big, false).status) return false;
+   at("4K timing");
+   double none = 0, with = 0;
+   for (int k = 0; k < 20; k++) {
+      double ms;
+      begin(); barrier(VK_IMAGE_LAYOUT_GENERAL, img, 5); if (!finish(&ms)) return false; none += ms;
+      begin(); call.flags = R; call.result = -1; radv_ps5_CmdSetCheckpoint(cb, &call); barrier(VK_IMAGE_LAYOUT_GENERAL, img, 1); if (!finish(&ms)) return false; with += ms;
+   }
+   say("TIMING 4K from 1080p: %.2f ms a frame with PSSR, %.2f ms without", with / 20, none / 20);
+   say("FULL TEST PASSED");
+   return true;
+}
+
+int main(void)
+{
+   mode = read_number("/app0/pssr-next.txt");
+   if (mode < 0 || mode >= MODES) mode = 0;
+   out = fopen(LOG_PATH, mode ? "a" : "w");
+   write_number("/app0/pssr-next.txt", mode + 1);
+   if (freopen("/app0/pssr-stderr.txt", mode ? "a" : "w", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
+   fprintf(stderr, "---- mode %d\n", mode);
+   static const char *const names[MODES] = {"as in the game", "version 8 first", "driver alone", "PSSR first", "PSSR first, module 1", "memory type 3", "memory type 0"};
+   say("PSSRTEST mode %d: %s", mode, names[mode]);
+   step_at = time(NULL);
+   pthread_t w; pthread_create(&w, NULL, watchdog, NULL);
+   passed = mode ? read_number("/app0/pssr-passed.txt") : 0;
+   if (!mode) unlink("/app0/pssr-passed.txt");
+   /* The variants only matter while nothing passes. */
+   if (passed && mode >= 4) { say("skipped: the full test has passed"); next_mode(); }
+   at("library");
+   pw_psml_ps5_preload("/app0/sce_sys/param.json", psml_log);
+   pw_psml_ps5_bind("/app0/sce_module", psml_log);
+   if (!psml()) { say("no functions"); next_mode(); }
+   int32_t h = -1; void *trinity = NULL;
+   sceSysmoduleGetModuleHandleInternal(0x137, &h);
+   for (int32_t k = 1; k < 0x2003 && !trinity; k = k == 1 ? 0x2001 : k + 1) if (sceKernelDlsym(k, "sceKernelIsTrinityMode", &trinity) != 0) trinity = NULL;
+   say("sceKernelIsTrinityMode: %d", trinity ? ((int (*)(void))trinity)() : -1);
+   at("agc");
+   uint64_t state = 0;
+   if (mode == 0) { agc("pointer, 8", (uintptr_t)&state, 8); }
+   if (mode == 1 || mode >= 5) { agc("8", 8, 0); }
+   if (mode == 5) setenv("RADV_PS5_PSSR_MEMORY_TYPE", "3", 1);
+   if (mode == 6) setenv("RADV_PS5_PSSR_MEMORY_TYPE", "0", 1);
+   if (mode == 3) { psml_init(); agc("8", 8, 0); agc_sweep(); next_mode(); }
+   if (mode == 4) {
+      void *one = NULL;
+      if (sceKernelDlsym(h, "scePsmlMfsrInit", &one) == 0 && one) say("scePsmlMfsrInit: 0x%08x", (unsigned)((int (*)(void))one)());
+      psml_init();
+   }
+   bool ok = vulkan_open() && full_test();
+   if (ok) write_number("/app0/pssr-passed.txt", 1);
+   else { at("after"); agc_sweep(); psml_init(); }
+   say("MODE %d %s, %d failures", mode, ok ? "PASSED" : "FAILED", fails);
+   next_mode();
+}
