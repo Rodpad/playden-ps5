@@ -115,7 +115,9 @@ int main() {
     CHECK(pssr_render_resolution(mode.mode, 3840, 2160, &width, &height));
     CHECK(width == mode.width && height == mode.height);
   }
-  std::uint32_t width = 7, height = 7;
+  std::uint32_t width = 0, height = 0;
+  CHECK(pssr_render_resolution(2, 3200, 1800, &width, &height) && width == 1882 && height == 1058);  // Balanced
+  width = height = 7;
   CHECK(!pssr_render_resolution(5, 3840, 2160, &width, &height) && width == 7 && height == 7);
   CHECK(pssr_jitter_phase_count(2560, 3840) == 18 && pssr_jitter_phase_count(1920, 3840) == 32);
   CHECK(pssr_jitter_phase_count(1280, 3840) == 72 && pssr_jitter_phase_count(0, 3840) == 0);

@@ -181,6 +181,7 @@ std::vector<SettingDefinition> BuildCatalogue() {
                         {{"1280x720", "1280×720", "Smoother frame rate in heavy scenes. Softer on a 4K TV."},
                          {"1920x1080", "1920×1080", "Full HD."},
                          {"2560x1440", "2560×1440", "Sharper image. May drop below 60 fps."},
+                         {"3200x1800", "3200×1800", "Between 1440p and 4K, for upscaled games.", "", "0.15.0"},
                          {"3840x2160", "3840×2160", "The TV's own size. For light games; heavy ones run slowly."},
                          // After the widescreen sizes, so the default's neighbours stay the same.
                          {"1024x768", "1024×768", "For older games that expect a 4:3 screen.", "4:3 · for older games", "0.13.0"},
