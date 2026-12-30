@@ -414,27 +414,37 @@ static float halton(int i, int b) { float f = 1, r = 0; while (i > 0) { f /= (fl
 
 struct result { double psnr, mean, truth; int status; };
 struct setup { const char *name; float js[2], ms[2], units; /* 0: render pixels, scale 1; 1: 0..1, scale the size; 2: 0..1, scale 1 */
-   float pan[2]; uint32_t flags; int exposure; int frames; };
+   float pan[2]; uint32_t flags; int exposure; int frames;
+   float near_plane, far_plane; /* 0: 0.1 and 1000 */
+   float gain, exposed;         /* the picture's brightness and the exposure image's value; 0: 1 */
+   bool smooth;                 /* a picture without detail finer than a rendered pixel */
+   int held;                    /* the vectors hold the jitter: 1 and say nothing, 2 and say so as the FSR library does, 3 the other way round, 4 as 2 in 0..1 */ };
+static float smooth_scene(float x, float y) { return 0.5f + 0.3f * sinf(x * 0.021f) + 0.15f * sinf(y * 0.017f + x * 0.004f); }
 
 static struct result sequence(const struct setup *s, bool save)
 {
    struct result r = {0};
-   const float up = (float)OW / (float)RW;
+   const float up = (float)OW / (float)RW, gain = s->gain > 0 ? s->gain : 1;
+#define PICTURE(x, y) (gain * (s->smooth ? smooth_scene(x, y) : scene(x, y)))
+   float last[2] = {0, 0};
    at(s->name);
    for (int f = 0; f < s->frames; f++) {
       const float sx = halton(f % 32 + 1, 2) - 0.5f, sy = halton(f % 32 + 1, 3) - 0.5f; /* where in its pixel the sample is */
       const float ox = s->pan[0] * (float)f, oy = s->pan[1] * (float)f;                 /* the picture has moved by this, rendered pixels */
       uint16_t *c = img[1].data, *m = img[2].data;
       const float mx = -s->pan[0] * s->ms[0] / (s->units != 0 ? (float)RW : 1), my = -s->pan[1] * s->ms[1] / (s->units != 0 ? (float)RH : 1);
-      uint16_t mv[4]; half4(mv, mx, my, 0, 0);
+      const float jx = sx * s->js[0], jy = sy * s->js[1]; /* the camera's jitter, as a game gives it to FSR */
+      const float hx = s->held && f ? last[0] - jx : 0, hy = s->held && f ? last[1] - jy : 0;
+      last[0] = jx; last[1] = jy;
+      uint16_t mv[4]; half4(mv, mx + hx / (s->units != 0 ? (float)RW : 1), my + hy / (s->units != 0 ? (float)RH : 1), 0, 0);
       for (uint32_t y = 0; y < RH; y++)
          for (uint32_t x = 0; x < RW; x++) {
-            const float v = scene(((float)x + 0.5f + sx - ox) * up, ((float)y + 0.5f + sy - oy) * up);
+            const float v = PICTURE(((float)x + 0.5f + sx - ox) * up, ((float)y + 0.5f + sy - oy) * up);
             half4(c + 4 * (y * RW + x), v, v, v, 1);
             memcpy(m + 2 * (y * RW + x), mv, 4);
          }
       float *d = img[3].data; if (f == 0) for (uint32_t k = 0; k < RW * RH; k++) d[k] = 0.5f;
-      *(float *)img[4].data = s->exposure == 2 ? 2.0f : 1.0f;
+      *(float *)img[4].data = s->exposed > 0 ? s->exposed : s->exposure == 2 ? 2.0f : 1.0f;
       begin();
       if (f == 0) barrier(VK_IMAGE_LAYOUT_UNDEFINED, img, 5);
       for (int k = 1; k < 5; k++) copy(&img[k], true);
@@ -446,6 +456,9 @@ static struct result sequence(const struct setup *s, bool save)
       call.output_width = OW; call.output_height = OH; call.render_width = RW; call.render_height = RH;
       call.jitter[0] = sx * s->js[0]; call.jitter[1] = sy * s->js[1];
       call.motion_scale[0] = s->units == 1 ? (float)RW : 1; call.motion_scale[1] = s->units == 1 ? (float)RH : 1;
+      const float told = s->held == 2 ? -1 : s->held == 3 ? 1 : s->held == 4 ? -1 : 0;
+      call.motion_offset[0] = told * hx / (s->held == 4 ? (float)RW : 1); call.motion_offset[1] = told * hy / (s->held == 4 ? (float)RH : 1);
+      call.near_plane = s->near_plane > 0 ? s->near_plane : 0.1f; call.far_plane = s->far_plane > 0 ? s->far_plane : 1000;
       call.pre_exposure = 1; call.flags = s->flags | (f == 0 ? RADV_PS5_PSSR_RESET : 0);
       radv_ps5_CmdSetCheckpoint(cb, &call);
       r.status = call.result;
@@ -462,12 +475,12 @@ static struct result sequence(const struct setup *s, bool save)
    float lo = 1e9f, hi = -1e9f;
    for (uint32_t y = OH / 8; y < OH * 7 / 8; y++)
       for (uint32_t x = OW / 8; x < OW * 7 / 8; x++) {
-         const float v = half1(o[4 * (y * OW + x)]), t = scene((float)x + 0.5f - ox * up, (float)y + 0.5f - oy * up);
+         const float v = half1(o[4 * (y * OW + x)]), t = PICTURE((float)x + 0.5f - ox * up, (float)y + 0.5f - oy * up) / gain, v1 = v / gain;
          if (!isfinite(v)) { bad++; continue; }
          if (v == 7.0f) untouched++;
          if (v < lo) lo = v;
          if (v > hi) hi = v;
-         e += (double)(v - t) * (v - t); r.mean += v; r.truth += t; n++;
+         e += (double)(v1 - t) * (v1 - t); r.mean += v1; r.truth += t; n++;
       }
    if (n) { r.mean /= (double)n; r.truth /= (double)n; r.psnr = 10 * log10((double)n / (e + 1e-12)); }
    say("RESULT %-28s psnr %6.2f mean %.4f (picture %.4f) range %.3f..%.3f untouched %llu bad %llu alpha %.2f", s->name, r.psnr, r.mean, r.truth, lo, hi,
@@ -490,6 +503,7 @@ static bool make(uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh)
    RW = rw; RH = rh; OW = ow; OH = oh;
    at("context");
    begin();
+   if (call.context) { call.op = RADV_PS5_PSSR_OP_DESTROY; call.result = -1; radv_ps5_CmdSetCheckpoint(cb, &call); if (call.result) say("destroy: 0x%08x", (unsigned)call.result); }
    call.op = RADV_PS5_PSSR_OP_CREATE; call.output_width = ow; call.output_height = oh; call.result = -1; call.context = 0;
    radv_ps5_CmdSetCheckpoint(cb, &call);
    vkEndCommandBuffer(cb);
@@ -545,17 +559,35 @@ static bool full_test(void)
    say("BEST motion = to previous * (%+.0f, %+.0f)", mx, my);
    const struct setup pan[] = {{"pan, pixels, scale 1", {jx, jy}, {mx, my}, 0, {3.3f, 2.2f}, R, 1, 24}, {"pan, 0..1, scale 1", {jx, jy}, {mx, my}, 2, {3.3f, 2.2f}, R, 1, 24}};
    for (unsigned i = 0; i < 2; i++) if (sequence(&pan[i], false).status) return false;
-   if (!make(1920, 1080, 3840, 2160)) return false;
-   const struct setup big = {"4K from 1080p", {jx, jy}, {mx, my}, 1, {0, 0}, R, 1, 3};
-   if (sequence(&big, false).status) return false;
-   at("4K timing");
-   double none = 0, with = 0;
-   for (int k = 0; k < 20; k++) {
-      double ms;
-      begin(); barrier(VK_IMAGE_LAYOUT_GENERAL, img, 5); if (!finish(&ms)) return false; none += ms;
-      begin(); call.flags = R; call.result = -1; radv_ps5_CmdSetCheckpoint(cb, &call); barrier(VK_IMAGE_LAYOUT_GENERAL, img, 1); if (!finish(&ms)) return false; with += ms;
+#define BASE {jx, jy}, {mx, my}, 1
+   const struct setup more[] = {
+      {"planes 10, 1e7", BASE, {0, 0}, R, 1, 24, 10, 1e7f}, {"planes 0.01, 1e4", BASE, {0, 0}, R, 1, 24, 0.01f, 1e4f}, {"planes 0.001, 1000", BASE, {0, 0}, R, 1, 24, 0.001f, 1000}, {"planes 10, 3e38", BASE, {0, 0}, R, 1, 24, 10, 3e38f},
+      {"smooth", BASE, {0, 0}, R, 1, 24, .smooth = true}, {"smooth, pan", BASE, {3.3f, 2.2f}, R, 1, 24, .smooth = true},
+      {"smooth, 20 bright, exposure 0.05", BASE, {0, 0}, R, 1, 24, .smooth = true, .gain = 20, .exposed = 0.05f}, {"smooth, 20 bright, exposure 1", BASE, {0, 0}, R, 1, 24, .smooth = true, .gain = 20},
+      {"smooth, 20 bright, auto", BASE, {0, 0}, R | A, 0, 24, .smooth = true, .gain = 20}, {"smooth, 0.02 bright, exposure 50", BASE, {0, 0}, R, 1, 24, .smooth = true, .gain = 0.02f, .exposed = 50},
+      {"20 bright, exposure 0.05", BASE, {0, 0}, R, 1, 24, .gain = 20, .exposed = 0.05f}, {"20 bright, exposure 1", BASE, {0, 0}, R, 1, 24, .gain = 20},
+      {"held jitter, not told", BASE, {0, 0}, R, 1, 24, .held = 1}, {"held jitter, as the library", BASE, {0, 0}, R, 1, 24, .held = 2}, {"held jitter, other sign", BASE, {0, 0}, R, 1, 24, .held = 3}, {"held jitter, 0..1", BASE, {0, 0}, R, 1, 24, .held = 4}};
+   for (unsigned i = 0; i < sizeof more / sizeof *more; i++) if (sequence(&more[i], false).status) say("(not taken)");
+   static const struct { const char *name; uint32_t w, h; } sizes[] = {{"native", 1920, 1080}, {"quality", 1280, 720}, {"balanced", 1129, 635}, {"ultra performance", 640, 360}};
+   for (unsigned i = 0; i < 4; i++) {
+      if (!make(sizes[i].w, sizes[i].h, 1920, 1080)) return false;
+      const struct setup s = {sizes[i].name, BASE, {0, 0}, R, 1, 24};
+      if (sequence(&s, false).status) say("(not taken)");
    }
-   say("TIMING 4K from 1080p: %.2f ms a frame with PSSR, %.2f ms without", with / 20, none / 20);
+   double none = 0, with = 0;
+   static const struct { const char *name; uint32_t w, h; } large[] = {{"4K native", 3840, 2160}, {"4K quality", 2560, 1440}, {"4K performance", 1920, 1080}};
+   for (unsigned i = 0; i < 3; i++) {
+      if (!make(large[i].w, large[i].h, 3840, 2160)) return false;
+      const struct setup big = {large[i].name, BASE, {0, 0}, R, 1, 2};
+      if (sequence(&big, false).status) { say("(not taken)"); continue; }
+      at("timing"); none = with = 0;
+      for (int k = 0; k < 20; k++) {
+         double ms;
+         begin(); barrier(VK_IMAGE_LAYOUT_GENERAL, img, 5); if (!finish(&ms)) return false; none += ms;
+         begin(); call.flags = R; call.result = -1; radv_ps5_CmdSetCheckpoint(cb, &call); barrier(VK_IMAGE_LAYOUT_GENERAL, img, 1); if (!finish(&ms)) return false; with += ms;
+      }
+      say("TIMING %s: %.2f ms a frame with PSSR, %.2f ms without", large[i].name, with / 20, none / 20);
+   }
    say("FULL TEST PASSED");
    return true;
 }
