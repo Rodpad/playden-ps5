@@ -3078,7 +3078,8 @@ void PreparesGameWithoutShippedRecipe() {
   // Back on emulation: each start below is a fresh Playden (Play, then its title stays unstarted).
   saved_settings.clear();
   const std::string facts_215 = "depots=4243\ndlc=4250,4260\nnodlc=4270\napps=215\napps_account=76561198000000001\n"
-                                "save=AppData/LocalLow/Studio/Example Game/Saves\n";
+                                "save=AppData/LocalLow/Studio/Example Game/Saves\n"
+                                "dlcname=4250 Example Game \xe2\x80\x93 Extras\n";
   const auto play_as = [&](std::uint64_t steam_id) {
     RuntimeHost started(config);
     started.SetSteamAccount("player", steam_id);
@@ -3106,7 +3107,8 @@ void PreparesGameWithoutShippedRecipe() {
   sdk_owned = std::vector<std::uint32_t>{};
   play_as(76561198000000001ull);
   CHECK(!fs::exists(game / "Bin/steam_settings/owned_app_ids.txt"));
-  CHECK(Read(game / ".playden-steam") == "depots=4243\ndlc=4250,4260\nnodlc=4270\nsave=AppData/LocalLow/Studio/Example Game/Saves\n");
+  CHECK(Read(game / ".playden-steam") == "depots=4243\ndlc=4250,4260\nnodlc=4270\nsave=AppData/LocalLow/Studio/Example Game/Saves\n"
+                                         "dlcname=4250 Example Game \xe2\x80\x93 Extras\n");
   // A game that ran the Steam host (Steam features = Online): its log and the Wine log of its process follow.
   Write(data / "library/prefixes/game/drive_c/playden/steam-host.log", "client: pinned\nlogon: ok\n", 0600);
   Write(data / "library/helper-wine.log", "0024:err:module:import_dll Library x not found\n", 0600);
