@@ -541,7 +541,7 @@ DownloadTuning ReadDownloadTuning(const std::string& path) {
     if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) return {};
     if (key == "slots" && !seen_slots) {
       seen_slots = true;
-      tuning.slots = std::clamp(value, 1, 8);
+      tuning.slots = std::clamp(value, 1, kMaxDownloadSlots);
     } else if (key == "ahead" && !seen_ahead && value >= 1 && value <= 65536) {
       seen_ahead = true;
       tuning.ahead_files = value;
@@ -905,7 +905,7 @@ InstallOutcome DepotInstaller::Run(const StoredSession& session, const InstallTa
                                    const std::function<void(const InstallProgress&)>& on_progress) {
   InstallOutcome outcome;
   InstallStats stats;
-  const int slots = std::clamp(tuning_.slots, 1, 8);
+  const int slots = std::clamp(tuning_.slots, 1, kMaxDownloadSlots);
   const int ahead_files = std::clamp(tuning_.ahead_files, 1, 65536);
   stats.slots = slots; stats.ahead_files = ahead_files;
   CdnStats worker_cdn;
@@ -913,13 +913,14 @@ InstallOutcome DepotInstaller::Run(const StoredSession& session, const InstallTa
   CdnStats coordinator_cdn;
   const auto initial_cdn = hooks_.cdn_stats ? hooks_.cdn_stats() : CdnStats{};
   Clock::duration fetch{}, process{}, create{}, write{}, journal_time{}, backoff{};
+  Clock::duration worker_write{};  // by the workers, into files that were already made
   auto phase_start = Clock::now();
   Clock::time_point download_start{}, last_stats{};
   bool loop_finished = false;
   auto emit = [&](const char* phase) {
     if (!hooks_.stats) return;
     stats.fetch_ms = Milliseconds(fetch); stats.process_ms = Milliseconds(process);
-    stats.create_ms = Milliseconds(create); stats.write_ms = Milliseconds(write);
+    stats.create_ms = Milliseconds(create); stats.write_ms = Milliseconds(write + worker_write);
     stats.journal_ms = Milliseconds(journal_time); stats.backoff_ms = Milliseconds(backoff);
     if (download_start != Clock::time_point{} && !loop_finished)
       stats.download_ms = Milliseconds(Clock::now() - download_start);
@@ -1541,7 +1542,8 @@ InstallOutcome DepotInstaller::Run(const StoredSession& session, const InstallTa
     std::size_t served = 0;  // the server the ready chunk came from
     std::vector<std::uint8_t> plain;
     std::uint64_t compressed_bytes = 0, retries = 0, corrupt_retries = 0;
-    Clock::duration fetch{}, process{}, backoff{};
+    Clock::duration fetch{}, process{}, backoff{}, write{};
+    bool written = false;  // the ready chunk is already in its file
     CdnStats cdn;
     std::vector<InstallServerStats> server_stats;
     std::function<void()> run;
@@ -1551,6 +1553,11 @@ InstallOutcome DepotInstaller::Run(const StoredSession& session, const InstallTa
   std::condition_variable changed;
   std::atomic<bool> stop{false};
   std::size_t next_chunk = 0, occupied = 0, waiting = 0;
+  // Set once a file exists at its full size. A worker then writes its own chunk into it, so that one thread's
+  // writes do not hold every worker back on a fast network; the coordinator still writes the chunks of a file it
+  // has not made yet, and still records every chunk in the journal only after it is in the file.
+  const std::unique_ptr<std::atomic<bool>[]> writable(new std::atomic<bool>[files.size() + 1]);
+  for (std::size_t i = 0; i <= files.size(); ++i) writable[i].store(false);
   std::uint32_t peak_active = 0, peak_waiting = 0;
   InstallError first_error = InstallError::kNone;
   std::string first_detail;
@@ -1652,12 +1659,13 @@ InstallOutcome DepotInstaller::Run(const StoredSession& session, const InstallTa
   // Workers publish their own counters under this lock. Never query their clients here.
   const auto snapshot = [&] {
     std::lock_guard<std::mutex> lock(mutex);
-    fetch = {}; process = {}; backoff = {}; worker_cdn = {};
+    fetch = {}; process = {}; backoff = {}; worker_cdn = {}; worker_write = {};
     stats.peak_active = peak_active; stats.peak_waiting = peak_waiting;
     stats.chunk_retries = stats.corrupt_retries = 0;
     stats.server_stats = coordinator_servers;
     for (const auto& worker : workers) {
       fetch += worker->fetch; process += worker->process; backoff += worker->backoff;
+      worker_write += worker->write;
       stats.chunk_retries += worker->retries; stats.corrupt_retries += worker->corrupt_retries;
       for (std::size_t i = 0; i < worker->server_stats.size(); ++i) {
         auto& server = stats.server_stats[i];
@@ -1715,7 +1723,7 @@ InstallOutcome DepotInstaller::Run(const StoredSession& session, const InstallTa
       std::vector<InstallServerStats> server_stats = coordinator_servers;
       for (auto& server : server_stats) server.requests = server.failures = server.bytes = server.fetch_ms = 0;
       std::vector<Clock::duration> server_fetch(server_stats.size());
-      Clock::duration fetch_time{}, process_time{}, backoff_time{};
+      Clock::duration fetch_time{}, process_time{}, backoff_time{}, write_time{};
       std::uint64_t retries = 0, corrupt_retries = 0;
 #if defined(__cpp_exceptions)
       try {
@@ -1835,10 +1843,19 @@ InstallOutcome DepotInstaller::Run(const StoredSession& session, const InstallTa
               if (!failure.empty()) detail += " " + failure;
             }
           }
+          // Into its file from here when the file is there. A write that fails is left to the coordinator, which
+          // writes the chunk again and reports what went wrong.
+          bool written = false;
+          if (result == InstallError::kNone && writable[chunks[self->work].file].load()) {
+            const auto& own = chunks[self->work];
+            const auto& file = *files[own.file].placement.file;
+            written = Timed(write_time, [&] { return WriteAt(write_root + "/" + file.path, file.size, own.chunk->offset, plain); });
+          }
           const auto cdn = self->fetcher.stats ? self->fetcher.stats() : CdnStats{};
           {
             std::lock_guard<std::mutex> lock(mutex);
             self->fetch = fetch_time; self->process = process_time; self->backoff = backoff_time;
+            self->write = write_time; self->written = written;
             self->retries = retries; self->corrupt_retries = corrupt_retries; self->cdn = cdn;
             self->server_stats = server_stats;
             if (probe_chunk && probe.kind != Probe::kNone && chunk_generation == probe.generation) {
@@ -1888,6 +1905,7 @@ InstallOutcome DepotInstaller::Run(const StoredSession& session, const InstallTa
       }
     }
     work.prepared = true;
+    if (!file.is_directory()) writable[index].store(true);
     return true;
   };
   // Ends a race at its deadline, judges the check window, logs what ended and names the server for
@@ -1943,7 +1961,7 @@ InstallOutcome DepotInstaller::Run(const StoredSession& session, const InstallTa
       if (!prepare_file(work.file)) { publish_failure(InstallError::kStorage, "cannot create file"); break; }
       if (stats.chunks_done == 0) trace("first-write");
       const auto path = write_root + "/" + file.path;
-      if (!Timed(write, [&] { return WriteAt(path, file.size, work.chunk->offset, ready->plain); })) {
+      if (!ready->written && !Timed(write, [&] { return WriteAt(path, file.size, work.chunk->offset, ready->plain); })) {
         publish_failure(InstallError::kStorage, "cannot write file"); break;
       }
       const bool recorded = Timed(journal_time, [&] {

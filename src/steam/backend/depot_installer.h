@@ -88,6 +88,12 @@ struct InstallProgress {
   InstallPhase phase = InstallPhase::kDownloading;
 };
 
+// The most pieces a download works on at a time. The settings use 4 or 8; more is for a network faster than the
+// console's own, where unpacking the pieces is what a download waits for (docs/usb-ethernet.md).
+inline constexpr int kMaxDownloadSlots = 16;
+// Pieces at a time while downloads go through a USB ethernet adapter.
+inline constexpr int kAdapterDownloadSlots = 12;
+
 struct DownloadTuning {
   int slots = 4;
   int ahead_files = 256;
