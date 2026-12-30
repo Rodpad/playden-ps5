@@ -2669,7 +2669,7 @@ void usb_ethernet_setting() {
           "and on again");
     // Open Playden when a game closes: off unless the player turns it on.
     const auto* after = find_row(model, "settings-open-after-game");
-    check(after && after->title == "Open Playden when a game closes" && !after->selected &&
+    check(after && after->title == "Upload saves when a game closes" && !after->selected &&
               !model.ExportPreferences().open_after_game,
           "opening Playden after a game is off by default");
     activate(model, "settings-open-after-game");

@@ -18,7 +18,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#define GUARD_VERSION 4
+#define GUARD_VERSION 5
 // Next to the USB Ethernet daemon's ports, on 127.0.0.1 only: one request per connection, one line.
 // "status" is answered "home-guard=<GUARD_VERSION>\n", "quit" too, and ends the guard. "model" is answered
 // "model=<the console's model>\n" ("CFI-7021 B01Y"), empty when the system gave none: an app can't ask for it.
@@ -32,6 +32,9 @@
 // game closes" on: the guard then opens Playden once a game of Playden's has closed, and Playden uploads its saves as
 // it starts. Playden does not run while a game does, so nothing else can upload them then.
 #define GUARD_AFTER_GAME_DIR GUARD_STATE_DIR "/after-game"
+// "<PS5 user ID, 8 hex digits> <unix time>\n": written as the guard opens Playden after a game. Playden then only
+// uploads the saves, says how it went in a notification, and closes itself (homebrew/after_game_upload.hpp).
+#define GUARD_AFTER_GAME_START_PATH GUARD_STATE_DIR "/after-game-start"
 // No app in front for this long after a game: it closed, and nothing else was started in its place.
 #define GUARD_GONE_MS 1500
 #define GUARD_LOG_PATH "/data/playden/logs/home-guard.log"

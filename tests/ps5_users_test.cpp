@@ -2,6 +2,7 @@
 // Each PS5 user has their own Playden, nobody opens somebody else's by accident, and a game's Home tile started by another
 // PS5 user goes through Playden.
 #include "home-guard/guard.h"
+#include "homebrew/after_game_upload.hpp"
 #include "platform/ps5/home_guard.h"
 #include "homebrew/home_start.hpp"
 #include "runtime/ps5_users.h"
@@ -120,6 +121,51 @@ void TitleUsers() {
   CHECK(!std::filesystem::exists(state.root / "after-game" / Ps5UserText(kWife)));
   CHECK(SetOpenAfterGame(state.root, kLuke, false) && !std::filesystem::exists(state.root / "after-game" / Ps5UserText(kLuke)));
   CHECK(!SetOpenAfterGame(state.root, kNoPs5User, true));
+  // Opened by the guard after a game: once, for that user, and only just now.
+  CHECK(std::string(GUARD_AFTER_GAME_START_PATH) == std::string(GUARD_STATE_DIR) + "/after-game-start");
+  CHECK(!TakeAfterGameStart(state.root, kLuke, 1000));
+  state.Write("after-game-start", "10a3b2c1 1000\n");
+  CHECK(TakeAfterGameStart(state.root, kLuke, 1010) && !TakeAfterGameStart(state.root, kLuke, 1010));
+  state.Write("after-game-start", "10a3b2c1 1000\n");
+  CHECK(!TakeAfterGameStart(state.root, kWife, 1010) && !fs::exists(state.root / "after-game-start"));
+  state.Write("after-game-start", "10a3b2c1 1000\n");
+  CHECK(!TakeAfterGameStart(state.root, kLuke, 1100));
+  state.Write("after-game-start", "garbage\n");
+  CHECK(!TakeAfterGameStart(state.root, kLuke, 1000));
+  // What Playden does then (homebrew/after_game_upload.hpp).
+  {
+    using playden::homebrew::AfterGameFacts;
+    using playden::homebrew::AfterGameUpload;
+    AfterGameFacts facts;
+    facts.signed_in = true;
+    CHECK(!AfterGameUpload(facts).done);  // the sync has not run
+    facts.busy = false;
+    facts.quiet_seconds = 1;
+    CHECK(!AfterGameUpload(facts).done);  // something may still follow
+    facts.quiet_seconds = 3;
+    facts.uploaded = 1;
+    CHECK(AfterGameUpload(facts).done && AfterGameUpload(facts).text == "Saves uploaded to Steam Cloud.");
+    facts.questions = 1;
+    CHECK(AfterGameUpload(facts).text == "Saves not uploaded: open Playden to choose which saves to keep.");
+    facts = {};
+    facts.signed_in = true;
+    facts.busy = false;
+    facts.quiet_seconds = 5;
+    CHECK(AfterGameUpload(facts).done && AfterGameUpload(facts).text.empty());  // nothing changed: nothing to say
+    facts.failed = 1;
+    CHECK(AfterGameUpload(facts).text.find("could not be reached") != std::string::npos);
+    facts = {};
+    facts.elapsed_seconds = 44;
+    CHECK(!AfterGameUpload(facts).done);
+    facts.elapsed_seconds = 45;
+    CHECK(AfterGameUpload(facts).done && AfterGameUpload(facts).text.find("not signed in") != std::string::npos);
+    facts = {};
+    facts.signed_in = true;
+    facts.elapsed_seconds = 180;  // still busy: Playden does not stay in the way
+    CHECK(AfterGameUpload(facts).done && AfterGameUpload(facts).text.find("not uploaded yet") != std::string::npos);
+    facts.auto_sync = false;
+    CHECK(AfterGameUpload(facts).done && AfterGameUpload(facts).text.empty());
+  }
   // The guard reads what Playden writes, where it writes it.
   CHECK(std::string(GUARD_USERS_DIR) == std::string(GUARD_STATE_DIR) + "/title-users");
   CHECK(WriteTitleUser(state.root, "FAKE78002", {kWife, key}));

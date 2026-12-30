@@ -1720,6 +1720,8 @@ public:
     // Quit Playden from outside the UI (web access). A game being prepared or queued is waited for, with the
     // dialog the TV shows then, since nobody may be in front of the TV to see a half-made title.
     void RequestQuit();
+    // Whether the player pressed anything since the last call.
+    bool TakeUserInput() { return std::exchange(user_input_, false); }
     // Live mode: the game whose Finish setup is quitting Playden, once the quit is requested (quit_requested): it
     // starts from Home next, and Playden hands it what Play would first (Controller::HandOverForHome).
     [[nodiscard]] std::optional<GameId> FinishSetupGame() const;
@@ -2634,6 +2636,7 @@ private:
     bool preferences_loaded_ = false;
     LiveWebAccess web_access_;
     std::optional<LiveUsbEthernet> usb_ethernet_;
+    bool user_input_ = false;
     bool forget_web_browsers_ = false;
     bool preferences_load_may_apply_ = false;
     bool preferences_load_failed_ = false;

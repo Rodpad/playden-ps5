@@ -1882,6 +1882,15 @@ int main() {
             if (home_start)
                 playden::app::AppendLogLine(log_root, "launch.log", "home start title=" + *home_start + " set up for another PS5 user");
             services.SetPs5User(home_start.value_or(std::string()), home_start ? home_title_name(*home_start) : std::string());
+            // Opened by the guard because a game closed: upload its saves, say how it went, and close again.
+            if (!home_start && playden::runtime::TakeAfterGameStart(paths.runtime_data_root + "/runtime-state", ps5_user,
+                                                                    static_cast<std::int64_t>(std::time(nullptr)))) {
+                playden::app::AppendLogLine(log_root, "launch.log", "after game: uploading saves, then closing");
+                services.SetAfterGameUpload([](const std::string& text) {
+                    playden::app::AppendLogLine(log_root, "launch.log", "after game: " + text);
+                    (void)playden::ps5::PostSystemNotification(text);
+                });
+            }
             // Watches for a game started from Home that is set up for another PS5 user (tools/home-guard).
             if (const auto model = playden::runtime::KeptConsoleModel(paths.runtime_data_root + "/runtime-state"))
                 playden::runtime::SetConsoleHasPssr(playden::runtime::ConsoleModelHasPssr(*model));

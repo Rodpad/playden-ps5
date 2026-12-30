@@ -192,7 +192,16 @@ static void look(struct guard_state *state)
     if (guard_game_closed(state, app_id, now_ms())) {
         user = user_in_front();
         if (after_game(user)) {
-            const uint32_t rc = open_playden(user);
+            uint32_t rc;
+            FILE *out;
+
+            unlink(GUARD_AFTER_GAME_START_PATH);
+            if ((out = fopen(GUARD_AFTER_GAME_START_PATH, "wx"))) {
+                fprintf(out, "%08x %lld\n", (unsigned)user, (long long)time(NULL));
+                fchmod(fileno(out), 0666);
+                fclose(out);
+            }
+            rc = open_playden(user);
 
             say("game closed: open Playden rc=0x%08x", (unsigned)rc);
         }

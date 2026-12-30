@@ -435,6 +435,56 @@ void Controller::AdvanceOrganizationClear() {
            LeaveFailure("organization"));
   }
 }
+void Controller::SetAfterGameUpload(std::function<void(const std::string& text)> notify) {
+  after_game_ = true;
+  after_game_notify_ = std::move(notify);
+  after_game_since_.reset();
+  after_game_quiet_.reset();
+  after_game_wall_ = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+  (void)model_.TakeUserInput();
+}
+
+void Controller::TickAfterGame() {
+  if (!after_game_ || !cloud_) return;
+  // The player took over: Playden is theirs now, and stays open.
+  if (model_.TakeUserInput()) {
+    after_game_ = false;
+    return;
+  }
+  // Until the saved settings are in, automatic sync can't be known to be on or off.
+  if (!model_.PreferencesLoaded()) return;
+  const auto now = std::chrono::steady_clock::now();
+  if (!after_game_since_) after_game_since_ = now;
+  const auto snapshot = cloud_->Snapshot();
+  AfterGameFacts facts;
+  facts.auto_sync = model_.state().cloud_saves_auto;
+  facts.signed_in = model_.state().account().authentication == AuthState::SignedIn;
+  facts.busy = !startup_quick_check_ || pending_job_ || snapshot.job.kind != steam::CloudJobKind::kNone ||
+               !sync_after_session_.empty() || !cloud_held_.empty();
+  for (const auto& game : snapshot.games) {
+    const auto& report = game.report;
+    if (report.queued || report.state == steam::CloudState::kChecking || report.state == steam::CloudState::kSyncing)
+      facts.busy = true;
+    // Only what this start checked: a report from an earlier run was restored with the time of its own check.
+    if (report.checked < after_game_wall_) continue;
+    if (report.state == steam::CloudState::kConflict || report.state == steam::CloudState::kNeedsAccount) ++facts.questions;
+    else if (report.state == steam::CloudState::kFailed && !report.canceled) ++facts.failed;
+    else if (report.state == steam::CloudState::kSynced && report.message.find("uploaded") != std::string::npos) ++facts.uploaded;
+  }
+  if (facts.busy) after_game_quiet_.reset();
+  else if (!after_game_quiet_) after_game_quiet_ = now;
+  const auto seconds = [now](const std::optional<std::chrono::steady_clock::time_point>& since) {
+    return since ? static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(now - *since).count()) : 0;
+  };
+  facts.elapsed_seconds = seconds(after_game_since_);
+  facts.quiet_seconds = seconds(after_game_quiet_);
+  const auto step = AfterGameUpload(facts);
+  if (!step.done) return;
+  after_game_ = false;
+  if (!step.text.empty() && after_game_notify_) after_game_notify_(step.text);
+  model_.RequestQuit();
+}
+
 void Controller::Tick() {
   if (!service_) return;
   model_.SetWallClock(std::chrono::duration_cast<std::chrono::seconds>(
@@ -554,6 +604,7 @@ void Controller::Tick() {
   lap(5);
   TickGate();
   TickCloud();
+  TickAfterGame();
   lap(6);
   // Before the runtime: a Play refused for a missing account asks about a game the model knows is the publisher's.
   TickPublishers();

@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include "homebrew/after_game_upload.hpp"
 #include "homebrew/details_ask.hpp"
 #include "homebrew/home_start.hpp"
 #include "homebrew/simulation.hpp"
@@ -112,6 +113,10 @@ class Controller {
   // for somebody else (tools/home-guard); its game starts as with Play as soon as it can, after a Steam sign-in when
   // it needs one. Empty: none. start_name: the game's name, for what the player is told.
   void SetPs5User(std::string start_title, std::string start_name = {});
+  // Playden was opened only because a game closed (after_game_upload.hpp): it syncs as at any start, calls notify with
+  // what to tell the player (when there is something to tell) and quits. Any input from the player ends this, and
+  // Playden stays open.
+  void SetAfterGameUpload(std::function<void(const std::string& text)> notify);
   void Shutdown();
   // Steam store descriptions, genres and controller support for the games the player opens.
   void SetStoreDetails(steam::StoreDetailsService* store_details) { store_details_ = store_details; }
@@ -605,6 +610,11 @@ class Controller {
   std::optional<PendingJob> pending_job_;
   bool cloud_restored_ = false;
   bool startup_quick_check_ = false;
+  void TickAfterGame();
+  bool after_game_ = false;
+  std::int64_t after_game_wall_ = 0;  // Unix time Playden was opened for it
+  std::function<void(const std::string& text)> after_game_notify_;
+  std::optional<std::chrono::steady_clock::time_point> after_game_since_, after_game_quiet_;
   // The Steam account Cloud saves are for (0: none yet). A change makes the Cloud service forget the other account's
   // results and put this one's saves in place for every game.
   std::uint64_t cloud_account_ = 0;

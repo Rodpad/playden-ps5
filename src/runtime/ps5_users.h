@@ -59,6 +59,9 @@ bool WriteTitleUser(const std::filesystem::path& state_root, const std::string& 
 void RemoveTitleUser(const std::filesystem::path& state_root, const std::string& title_id);
 // Settings › Saves › "Open Playden when a game closes", for the guard: on while the user's file is there
 // (GUARD_AFTER_GAME_DIR). False when it could not be made or removed.
+// Whether the guard opened Playden just now because a game of this user's closed (GUARD_AFTER_GAME_START_PATH). The
+// request is removed, so it counts once; one that is old, or another user's, counts for nothing.
+bool TakeAfterGameStart(const std::filesystem::path& state_root, Ps5UserId user, std::int64_t unix_now);
 bool SetOpenAfterGame(const std::filesystem::path& state_root, Ps5UserId user, bool on);
 
 // The console's model as the guard last named it ("console-model"), for the time before it answers.

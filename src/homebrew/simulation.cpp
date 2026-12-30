@@ -12380,10 +12380,10 @@ void Simulation::rebuild_view() {
             cloud.selected = state_.cloud_saves_auto;
             cloud.subtitle = state_.cloud_saves_auto ? "Before Play, after each game and when Playden starts."
                                                      : "Off: saves move only when you choose Sync in Saves.";
-            auto& after = add("settings-open-after-game", RowKind::Toggle, "Open Playden when a game closes", "toggle-open-after-game");
+            auto& after = add("settings-open-after-game", RowKind::Toggle, "Upload saves when a game closes", "toggle-open-after-game");
             after.selected = state_.open_after_game;
             after.subtitle = state_.open_after_game
-                ? "Playden comes back after a game and uploads its saves then."
+                ? "Playden opens for a moment after a game, uploads its saves and closes again."
                 : "Off: a game's saves upload the next time you open Playden.";
         }
         if (live() || !state_.leftover_titles.empty()) {
@@ -16886,6 +16886,7 @@ void Simulation::activate() {
 }
 
 bool Simulation::action(const std::string& logical_action, bool repeat) {
+    user_input_ = true;
     // Any input settles Details focus where the user put it, and Home's.
     details_primary_pending_ = false;
     home_landing_pending_ = false;

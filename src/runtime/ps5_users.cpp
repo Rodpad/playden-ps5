@@ -167,6 +167,17 @@ void RemoveTitleUser(const fs::path& state_root, const std::string& title_id) {
   if (GameTitle(title_id)) (void)Storage((state_root / kTitleUsersFolder).string()).Remove(title_id);
 }
 
+bool TakeAfterGameStart(const fs::path& state_root, Ps5UserId user, std::int64_t unix_now) {
+  constexpr const char* kFile = "after-game-start";
+  const auto text = ReadText(state_root, kFile);
+  if (!text) return false;
+  if (!Storage(state_root.string()).Remove(kFile).ok()) return false;
+  if (text->size() < 10 || (*text)[8] != ' ') return false;
+  const auto requested_by = ParsePs5User(std::string_view(*text).substr(0, 8));
+  const auto age = unix_now - std::strtoll(text->c_str() + 9, nullptr, 10);
+  return requested_by && *requested_by == user && user != kNoPs5User && age >= -5 && age <= 60;
+}
+
 bool SetOpenAfterGame(const fs::path& state_root, Ps5UserId user, bool on) {
   if (user == kNoPs5User || user == kUnclaimedPs5User) return false;
   const auto folder = state_root / "after-game";
