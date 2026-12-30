@@ -36,3 +36,32 @@ void radv_ps5_CmdSetCheckpoint(void*cb,const void*m){(void)cb;struct radv_ps5_ps
   c->result=((int(*)(void*,void*,void*))t[7])(ctx,&s,&p);}}
 #include "pw_data_mount.h"
 int pw_data_mount_request(PwDataMountResult*d){*d=(PwDataMountResult){.helper_completed=1,.elevated_after=1};return 0;}
+int _open(void){return -1;}
+int _read(void){return -1;}
+int sceKernelAioInitializeImpl(void){return -1;}
+int sceKernelAioSubmitReadCommands(void){return -1;}
+int sceKernelBatchMap(void){return -1;}
+int sceKernelBatchMap2(void){return -1;}
+int sceKernelClose(void){return -1;}
+int sceKernelFstat(void){return -1;}
+int sceKernelGetCompiledSdkVersion(void){return -1;}
+int sceKernelGetProcessType(void){return -1;}
+int sceKernelGetdents(void){return -1;}
+int sceKernelIsNeoMode(void){return -1;}
+int sceKernelLoadStartModule(void){return -1;}
+int sceKernelLseek(void){return -1;}
+int sceKernelMapDirectMemory(void){return -1;}
+int sceKernelMapDirectMemory2(void){return -1;}
+int sceKernelMapFlexibleMemory(void){return -1;}
+int sceKernelMapNamedDirectMemory(void){return -1;}
+int sceKernelMapNamedFlexibleMemory(void){return -1;}
+int sceKernelMmap(void){return -1;}
+int sceKernelMunmap(void){return -1;}
+int sceKernelOpen(void){return -1;}
+int sceKernelPread(void){return -1;}
+int sceKernelRead(void){return -1;}
+int sceKernelReserveVirtualRange(void){return -1;}
+int sceKernelStat(void){return -1;}
+int sceKernelUsleep(void){return -1;}
+int scePthreadCreate(void){return -1;}
+int scePthreadMutexLock(void){return -1;}

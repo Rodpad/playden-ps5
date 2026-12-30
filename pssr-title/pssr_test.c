@@ -666,12 +666,55 @@ static bool put_slot(void **slot, void *value)
 }
 static void *imported[64];
 enum { WORD, OPEN, OPEN_, SCE_OPEN, STAT, SCE_STAT, FOPEN, SCE_THREAD, THREAD, REST };
-static const char *const names[] = {"sceKernelGetFsSandboxRandomWord", "open", "_open", "sceKernelOpen", "stat", "sceKernelStat", "fopen", "scePthreadCreate", "pthread_create",
-   "sceKernelRead", "read", "_read", "sceKernelFstat", "fstat", "sceKernelMmap", "mmap", "sceKernelClose", "sceKernelLseek", "sceKernelAioSubmitReadCommands", "sceKernelMapNamedDirectMemory",
-   "sceKernelBatchMap", "sceKernelMapDirectMemory", "sceKernelGetdents", "sceKernelLoadStartModule", "sceKernelUsleep", "getenv", "snprintf", "sceKernelDlsym"};
+extern char import_0[] __asm__("sceKernelGetFsSandboxRandomWord");
+extern char import_1[] __asm__("open");
+extern char import_2[] __asm__("_open");
+extern char import_3[] __asm__("sceKernelOpen");
+extern char import_4[] __asm__("stat");
+extern char import_5[] __asm__("sceKernelStat");
+extern char import_7[] __asm__("scePthreadCreate");
+extern char import_8[] __asm__("pthread_create");
+extern char import_9[] __asm__("sceKernelRead");
+extern char import_10[] __asm__("read");
+extern char import_11[] __asm__("_read");
+extern char import_12[] __asm__("sceKernelFstat");
+extern char import_13[] __asm__("fstat");
+extern char import_14[] __asm__("sceKernelPread");
+extern char import_15[] __asm__("pread");
+extern char import_16[] __asm__("sceKernelMmap");
+extern char import_17[] __asm__("mmap");
+extern char import_18[] __asm__("sceKernelClose");
+extern char import_19[] __asm__("close");
+extern char import_20[] __asm__("sceKernelLseek");
+extern char import_21[] __asm__("lseek");
+extern char import_22[] __asm__("sceKernelAioInitializeImpl");
+extern char import_23[] __asm__("sceKernelAioSubmitReadCommands");
+extern char import_24[] __asm__("sceKernelMapNamedDirectMemory");
+extern char import_25[] __asm__("sceKernelMapDirectMemory");
+extern char import_26[] __asm__("sceKernelMapDirectMemory2");
+extern char import_27[] __asm__("sceKernelMapFlexibleMemory");
+extern char import_28[] __asm__("sceKernelMapNamedFlexibleMemory");
+extern char import_29[] __asm__("sceKernelBatchMap");
+extern char import_30[] __asm__("sceKernelBatchMap2");
+extern char import_31[] __asm__("sceKernelReserveVirtualRange");
+extern char import_32[] __asm__("sceKernelGetdents");
+extern char import_33[] __asm__("sceKernelLoadStartModule");
+extern char import_34[] __asm__("sceKernelUsleep");
+extern char import_35[] __asm__("sceKernelDlsym");
+extern char import_36[] __asm__("sceKernelIsNeoMode");
+extern char import_37[] __asm__("sceKernelGetProcessType");
+extern char import_38[] __asm__("sceKernelGetCompiledSdkVersion");
+extern char import_39[] __asm__("sceKernelDebugOutText");
+extern char import_40[] __asm__("sceKernelMunmap");
+extern char import_41[] __asm__("munmap");
+extern char import_42[] __asm__("access");
+extern char import_43[] __asm__("scePthreadMutexLock");
+static const char *const names[] = {"sceKernelGetFsSandboxRandomWord", "open", "_open", "sceKernelOpen", "stat", "sceKernelStat", "fopen", "scePthreadCreate", "pthread_create", "sceKernelRead", "read", "_read", "sceKernelFstat", "fstat", "sceKernelPread", "pread", "sceKernelMmap", "mmap", "sceKernelClose", "close", "sceKernelLseek", "lseek", "sceKernelAioInitializeImpl", "sceKernelAioSubmitReadCommands", "sceKernelMapNamedDirectMemory", "sceKernelMapDirectMemory", "sceKernelMapDirectMemory2", "sceKernelMapFlexibleMemory", "sceKernelMapNamedFlexibleMemory", "sceKernelBatchMap", "sceKernelBatchMap2", "sceKernelReserveVirtualRange", "sceKernelGetdents", "sceKernelLoadStartModule", "sceKernelUsleep", "sceKernelDlsym", "sceKernelIsNeoMode", "sceKernelGetProcessType", "sceKernelGetCompiledSdkVersion", "sceKernelDebugOutText", "sceKernelMunmap", "munmap", "access", "scePthreadMutexLock"};
+static char *const addresses[] = {import_0, import_1, import_2, import_3, import_4, import_5, NULL, import_7, import_8, import_9, import_10, import_11, import_12, import_13, import_14, import_15, import_16, import_17, import_18, import_19, import_20, import_21, import_22, import_23, import_24, import_25, import_26, import_27, import_28, import_29, import_30, import_31, import_32, import_33, import_34, import_35, import_36, import_37, import_38, import_39, import_40, import_41, import_42, import_43};
 enum { NAMES = sizeof names / sizeof *names };
 static char another[64];
-static char *other_word(void) { return another; }
+static unsigned asked;
+static char *other_word(void) { asked++; return another; }
 static char *told_word(void) { char *w = ((char *(*)(void))imported[WORD])(); say("HOOK word: %s from %p", w, __builtin_return_address(0)); return w; }
 #define HOOK(id, label) static int hook_##id(const char *p, int f, int m) { const int e = ((int (*)(const char *, int, int))imported[id])(p, f, m); say("HOOK " label " %s: 0x%x", p, (unsigned)e); return e; }
 HOOK(OPEN, "open") HOOK(OPEN_, "_open") HOOK(SCE_OPEN, "sceKernelOpen")
@@ -685,8 +728,7 @@ static void *const hooks[] = {(void *)told_word, (void *)hook_OPEN, (void *)hook
 static void imports(const char *when, bool put)
 {
    for (unsigned n = 0; n < NAMES; n++) {
-      static const int32_t handles[] = {0x2001, 1, 2, 3};
-      for (unsigned h = 0; h < 4 && !imported[n]; h++) { void *f = NULL; if (!sceKernelDlsym(handles[h], names[n], &f) && f) imported[n] = f; }
+      imported[n] = addresses[n];
       void **slots[8];
       const unsigned found = imported[n] ? find_slots(imported[n], slots, 8) : 0;
       say("%s: %s %p in %u slots%s", when, names[n], imported[n], found, found ? "" : " (none)");
@@ -696,14 +738,28 @@ static void imports(const char *when, bool put)
       }
    }
 }
+/* Every pointer out of the module in its read-only data after relocation. */
+static void outside(void)
+{
+   char line[700]; size_t used = 0; unsigned n = 0;
+   const uint8_t *const from = segments[0].at, *const to = segments[segment_count - 1].at + segments[segment_count - 1].bytes;
+   for (uint32_t i = 2; i < segment_count; i++) for (uint32_t o = 0; o + 8 <= segments[i].bytes && n < 600; o += 8) {
+      const uint8_t *const p = *(uint8_t **)(segments[i].at + o);
+      if (p < (uint8_t *)0x800000000 || p >= (uint8_t *)0x900000000 || (p >= from && p < to)) continue;
+      used += (size_t)snprintf(line + used, sizeof line - used, " %u+%x:%llx", i, o, (unsigned long long)(uintptr_t)p);
+      if (++n % 20 == 0) { say("outside%s", line); used = 0; }
+   }
+   if (used) say("outside%s", line);
+}
 /* The library with another answer to its question for the sandbox word. False: it could not be changed. */
 static bool other_answer(const char *word)
 {
    snprintf(another, sizeof another, "%s", word);
-   if (!imported[WORD]) sceKernelDlsym(0x2001, names[WORD], &imported[WORD]);
+   imported[WORD] = addresses[WORD];
+   asked = 0;
    void **slots[8];
    const unsigned n = find_slots(imported[WORD], slots, 8);
-   bool all = n > 0;
+   bool all = imported[WORD] && n > 0 && n < 8;
    for (unsigned i = 0; i < n; i++) all &= put_slot(slots[i], (void *)other_word);
    say("word %s in %u slots: %s", word, n, all ? "changed" : "NOT CHANGED");
    return all;
@@ -738,7 +794,8 @@ int main(void)
    else if (mode < 3 && !other_answer(other)) { say("MODE %d FAILED: word NOT CHANGED", mode); next_mode(); }
    at("start");
    pw_psml_ps5_start(psml_log);
-   if (mode == 0) { at("imports after"); imports("after", false); }
+   if (mode == 1 || mode == 2) { say("the library asked for the word %u times", asked); if (!asked) { say("MODE %d FAILED: word NOT CHANGED, never asked", mode); next_mode(); } }
+   if (mode == 0) { at("imports after"); outside(); imports("after", false); }
    if (!psml()) { say("MODE %d FAILED: not started", mode); next_mode(); }
    at("agc");
    agc("8", 8, 0);
