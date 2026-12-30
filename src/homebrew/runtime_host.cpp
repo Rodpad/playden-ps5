@@ -5715,6 +5715,14 @@ void RuntimeHost::RunPlay(Composition& c, std::uint32_t app_id, const std::strin
           settings = current ? RepublishSettings(c, *current) : std::string("The game's install record is missing.");
         }
       }
+      // The settings may have changed after Play saw a current title (Play pressed while they were still being saved,
+      // or before the Cloud check): the title is registered again before the game starts, not after.
+      if (idle && settings.empty() && setup_program.empty())
+        if (const auto latest = c.records.Find(record->install_id); latest && !TitleProModeCurrent(c, *latest)) {
+          PublishInstalls(c, record->install_id);
+          settings = "Press Play again: the game's PS5 title has to be set up for FSR upscaling first.";
+          refusal_code = kPlayRefusalTitleProMode;
+        }
       bool placed = false;
       if (idle && settings.empty())
         settings = PlacePublisherCredential(c, *record, &refusal_code, &placed, nullptr,

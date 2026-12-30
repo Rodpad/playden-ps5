@@ -1,0 +1,25 @@
+diff --git a/tooling/native/native_app_builder.cpp b/tooling/native/native_app_builder.cpp
+index f2644c1..579c313 100644
+--- a/tooling/native/native_app_builder.cpp
++++ b/tooling/native/native_app_builder.cpp
+@@ -255,6 +255,20 @@ int link_command(std::span<char *> args)
+             stubs.push_back(ps5::elf::read_stub(bytes, path.string()));
+         }
+     }
++    // MODULE=LIBRARY: the module exports these names from a library that isn't named like it.
++    for (std::string_view name : options(args, "--stub-library"))
++    {
++        const std::size_t split = name.find('=');
++        bool known = false;
++        for (auto &stub : stubs)
++            if (split != std::string_view::npos && stub.module_name == name.substr(0, split))
++            {
++                stub.library_name = std::string{name.substr(split + 1)};
++                known = !stub.library_name.empty();
++            }
++        if (!known)
++            throw std::runtime_error("--stub-library needs MODULE=LIBRARY of a stub: " + std::string{name});
++    }
+     if (stubs.empty())
+         throw std::runtime_error("link requires at least one --stub");
+ 

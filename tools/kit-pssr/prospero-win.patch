@@ -1,7 +1,7 @@
 From fb0bf5c65098059a0e7cc9bd75d8b83973239a7d Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 12:29:00 +0000
-Subject: [PATCH] Load PSSR's library for a title in PS5 Pro mode, and hand
+Subject: [PATCH 1/2] Load PSSR's library for a title in PS5 Pro mode, and hand
  games its call
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
@@ -249,6 +249,305 @@ index f803e13..b5fc822 100644
      return pw_vk_radv_profile_resolve(name, pw_framegen_resolve(VK_NULL_HANDLE, name,
                                                                  vk_common_GetDeviceProcAddr(device, name)));
  }
+-- 
+2.43.0
+
+
+From 4cbfa488e6cdbac2ef766b7e42f1f7f6c7565597 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 13:31:40 +0000
+Subject: [PATCH 2/2] Import PSSR's functions for the graphics driver
+
+sceKernelDlsym finds only what a module exports from the library named like it
+(0x80020003 for scePsmlMfsr2Init on 14.23); these are in libScePsml_mfsr2.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_013tqVSKvhR9YZQRiWEypk9K
+---
+ PUBLICATION_ALLOWLIST.txt |  3 ++
+ native/pw_psml_ps5.c      | 62 +++++++++++++++++++++++++++++++++++++++
+ native/pw_psml_ps5.h      | 22 +++++++++++++-
+ native/stubs/libScePsml.c | 10 +++++++
+ native/wine64_main.c      |  1 +
+ tests/test_pw_psml_ps5.c  | 12 ++++++++
+ tools/build_psml_prx.sh   | 28 ++++++++++++++++++
+ wine/ps5/pw_psml_prx.c    | 36 +++++++++++++++++++++++
+ 8 files changed, 173 insertions(+), 1 deletion(-)
+ create mode 100644 native/stubs/libScePsml.c
+ create mode 100755 tools/build_psml_prx.sh
+ create mode 100644 wine/ps5/pw_psml_prx.c
+
+diff --git a/PUBLICATION_ALLOWLIST.txt b/PUBLICATION_ALLOWLIST.txt
+index d173b67..8d8078f 100644
+--- a/PUBLICATION_ALLOWLIST.txt
++++ b/PUBLICATION_ALLOWLIST.txt
+@@ -342,6 +342,9 @@ tests/test_pw_hid_ps5.c
+ native/pw_osk_ps5.c
+ native/pw_osk_ps5.h
+ native/pw_psml_ps5.c
++native/stubs/libScePsml.c
++wine/ps5/pw_psml_prx.c
++tools/build_psml_prx.sh
+ native/pw_psml_ps5.h
+ tests/test_pw_osk.c
+ tests/test_pw_osk_ps5.c
+diff --git a/native/pw_psml_ps5.c b/native/pw_psml_ps5.c
+index 0859bc5..09fed69 100644
+--- a/native/pw_psml_ps5.c
++++ b/native/pw_psml_ps5.c
+@@ -17,16 +17,36 @@ int pw_psml_param_wants(const char *text, size_t length)
+     return 0;
+ }
+ 
++int pw_psml_functions_valid(const void *const functions[PW_PSML_FUNCTION_COUNT], uintptr_t reference)
++{
++    const uintptr_t span = (uintptr_t)64 << 20;
++    const uintptr_t near = reference ? reference : (uintptr_t)functions[0];
++
++    for (int i = 0; i < PW_PSML_FUNCTION_COUNT; i++) {
++        const uintptr_t at = (uintptr_t)functions[i];
++        if (!at || (at > near ? at - near : near - at) >= span) return 0;
++    }
++    return 1;
++}
++
+ #ifndef PW_PSML_PS5_HOST_TEST
++#include "../wine/ps5/pw_wine_prx.h"
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <unistd.h>
+ 
+ #define PW_PSML_MODULE 0x0137u
+ 
+ int sceSysmoduleLoadModule(uint16_t id);
+ int sceSysmoduleGetModuleHandleInternal(uint32_t id, int32_t *handle);
++int sceKernelDlsym(int32_t handle, const char *symbol, void **address);
++int32_t sceKernelLoadStartModule(const char *path, size_t argc, const void *argv, uint32_t flags,
++                                 const void *option, int *result);
++int sceKernelGetModuleInfo(int32_t handle, void *info);
++
++static int32_t library = -1;   /* libScePsml, once the preload has it */
+ 
+ void pw_psml_ps5_preload(const char *param_path, void (*log)(const char *line))
+ {
+@@ -57,5 +77,47 @@ void pw_psml_ps5_preload(const char *param_path, void (*log)(const char *line))
+     snprintf(line, sizeof(line), "preload libScePsml id=%#x status=%#x handle=%d", (unsigned)PW_PSML_MODULE,
+              (unsigned)status, (int)handle);
+     if (log) log(line);
++    library = handle;
++}
++
++void pw_psml_ps5_bind(const char *directory, void (*log)(const char *line))
++{
++    static const void *functions[PW_PSML_FUNCTION_COUNT];
++    uint8_t info[PW_PRX_MODULE_INFO_BYTES] = {0};
++    const uint64_t size = sizeof(info);
++    PwPrxSegment segments[PW_PRX_MAX_SEGMENTS];
++    const PwPrxDescriptor *descriptor = NULL;
++    const void *(*function)(unsigned int);
++    void *reference = NULL;
++    char path[320], line[192], value[24];
++    uint32_t count = 0;
++    int32_t module;
++    int found, result = 0, valid;
++
++    if (library < 0) return;
++    found = sceKernelDlsym(library, "scePsmlMfsrInit", &reference);
++    if (found != 0) reference = NULL;
++    snprintf(path, sizeof(path), "%s/pw_psml.prx", directory);
++    module = sceKernelLoadStartModule(path, 0, NULL, 0, NULL, &result);
++    snprintf(line, sizeof(line), "imports module=%#x scePsmlMfsrInit=%#x %p", (unsigned)module, (unsigned)found,
++             reference);
++    if (log) log(line);
++    if (module <= 0) return;
++    memcpy(info, &size, sizeof(size));
++    if (sceKernelGetModuleInfo(module, info) != 0 ||
++        pw_prx_parse_module_info(info, NULL, segments, &count) != PW_PRX_OK ||
++        pw_prx_find_descriptor(segments, count, &descriptor) != PW_PRX_OK ||
++        !(function = (const void *(*)(unsigned int))(uintptr_t)pw_prx_lookup(descriptor, "pw_psml_function"))) {
++        if (log) log("imports module has no export descriptor");
++        return;
++    }
++    for (unsigned int i = 0; i < PW_PSML_FUNCTION_COUNT; i++) functions[i] = function(i);
++    valid = pw_psml_functions_valid(functions, (uintptr_t)reference);
++    snprintf(line, sizeof(line), "functions %p %p %p %p %p %p %p %p valid=%d", functions[0], functions[1], functions[2],
++             functions[3], functions[4], functions[5], functions[6], functions[7], valid);
++    if (log) log(line);
++    if (!valid) return;
++    snprintf(value, sizeof(value), "%llx", (unsigned long long)(uintptr_t)functions);
++    setenv("PW_PSML_FUNCTIONS", value, 1);
+ }
+ #endif
+diff --git a/native/pw_psml_ps5.h b/native/pw_psml_ps5.h
+index 2e58aa6..a1cd87a 100644
+--- a/native/pw_psml_ps5.h
++++ b/native/pw_psml_ps5.h
+@@ -10,10 +10,21 @@
+  *
+  * The library answers only a title that runs in PS5 Pro mode, which the
+  * launcher asks for in sce_sys/param.json (attribute3 bit 22, with
+- * "psml": {"mfsrVersion": ...}). Any other title does not load it. */
++ * "psml": {"mfsrVersion": ...}). Any other title does not load it.
++ *
++ * Its functions are in a second library of the module, where sceKernelDlsym
++ * does not look, so a module that imports them (pw_psml.prx) says where they
++ * are, and the driver gets them in PW_PSML_FUNCTIONS: the address of a table
++ * of PW_PSML_FUNCTION_COUNT pointers, in hexadecimal, in the order Init,
++ * GetSharedResourcesInitRequirement, CreateSharedResources,
++ * GetContextInitRequirement, CreateContext, ReleaseContext,
++ * GetDispatchPacketsSizeInDwords, GetDispatchPackets. */
+ #ifndef PW_PSML_PS5_H
+ #define PW_PSML_PS5_H
+ #include <stddef.h>
++#include <stdint.h>
++
++enum { PW_PSML_FUNCTION_COUNT = 8 };
+ 
+ /* 1 if a param.json asks for PSSR: it names "mfsrVersion" as a key. */
+ int pw_psml_param_wants(const char *text, size_t length);
+@@ -21,4 +32,13 @@ int pw_psml_param_wants(const char *text, size_t length);
+ /* Loads libScePsml if the title's own param.json asks for it, and logs how it
+  * went. Before the /data grant. */
+ void pw_psml_ps5_preload(const char *param_path, void (*log)(const char *line));
++
++/* 1 if every function is there, near the others and near reference, a
++ * function of the module that sceKernelDlsym does find (0 for none): an
++ * import the system left unbound is not. */
++int pw_psml_functions_valid(const void *const functions[PW_PSML_FUNCTION_COUNT], uintptr_t reference);
++
++/* Once the runtime's folder is known: loads pw_psml.prx from it and sets
++ * PW_PSML_FUNCTIONS. Does nothing when the preload found no library. */
++void pw_psml_ps5_bind(const char *directory, void (*log)(const char *line));
+ #endif
+diff --git a/native/stubs/libScePsml.c b/native/stubs/libScePsml.c
+new file mode 100644
+index 0000000..fa01e10
+--- /dev/null
++++ b/native/stubs/libScePsml.c
+@@ -0,0 +1,10 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* Link-only import facade of libScePsml's library libScePsml_mfsr2; firmware supplies these implementations. */
++int scePsmlMfsr2Init(void){return -1;}
++int scePsmlMfsr2GetSharedResourcesInitRequirement(void){return -1;}
++int scePsmlMfsr2CreateSharedResources(void){return -1;}
++int scePsmlMfsr2GetContextInitRequirement(void){return -1;}
++int scePsmlMfsr2CreateContext(void){return -1;}
++int scePsmlMfsr2ReleaseContext(void){return -1;}
++int scePsmlMfsr2GetDispatchPacketsSizeInDwords(void){return -1;}
++int scePsmlMfsr2GetDispatchPackets(void){return -1;}
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 8d79e29..6fd4aef 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -2742,6 +2742,7 @@ int main(int argc, char **argv)
+         if (stat(ntdll_path, &st) == 0) break;
+         PS5LOG_LOG("PW_WINE64 runtime not at %s", ntdll_dir);
+     }
++    pw_psml_ps5_bind(ntdll_dir, psml_log);
+     PS5LOG_LOG("PW_WINE64 ntdll=%s prefix=%s exe=%s", config.ntdll_path, config.prefix,
+                launch.executable);
+     {
+diff --git a/tests/test_pw_psml_ps5.c b/tests/test_pw_psml_ps5.c
+index e2154ab..18e8280 100644
+--- a/tests/test_pw_psml_ps5.c
++++ b/tests/test_pw_psml_ps5.c
+@@ -19,6 +19,18 @@ int main(void)
+     /* Never past the bytes that were read. */
+     for (size_t i = 0; i <= strlen(cut); i++)
+         assert(pw_psml_param_wants(cut, i) == (i >= strlen("{\"psml\":{\"mfsrVersion\":")));
++    {
++        const void *f[PW_PSML_FUNCTION_COUNT];
++
++        for (int i = 0; i < PW_PSML_FUNCTION_COUNT; i++) f[i] = (const void *)(uintptr_t)(0x900000000 + 0x100 * i);
++        assert(pw_psml_functions_valid(f, 0));
++        assert(pw_psml_functions_valid(f, 0x900001000));
++        assert(!pw_psml_functions_valid(f, 0x800000000));   /* another module's */
++        f[5] = NULL;
++        assert(!pw_psml_functions_valid(f, 0));
++        f[5] = (const void *)(uintptr_t)0x200000000;
++        assert(!pw_psml_functions_valid(f, 0));
++    }
+     puts("pw_psml_ps5: ok");
+     return 0;
+ }
+diff --git a/tools/build_psml_prx.sh b/tools/build_psml_prx.sh
+new file mode 100755
+index 0000000..611246b
+--- /dev/null
++++ b/tools/build_psml_prx.sh
+@@ -0,0 +1,28 @@
++#!/usr/bin/env bash
++# SPDX-License-Identifier: LGPL-2.1-or-later
++#
++# pw_psml.prx (wine/ps5/pw_psml_prx.c): the imports of PSSR's functions, for
++# the runtime's lib/wine/x86_64-unix. The native tool needs --stub-library.
++#
++# Usage: tools/build_psml_prx.sh SDK PRX_DIR NATIVE_TOOL PIE_SCRIPT
++set -euo pipefail
++
++root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
++sdk=$1 prx=$2 tool=$3 pie=$4
++work=$prx/psml
++mkdir -p "$work" "$prx/sce_module"
++
++"$sdk/bin/prospero-clang" -std=c11 -O2 -fPIC -c "$root/native/stubs/libScePsml.c" -o "$work/stub.o"
++"$sdk/bin/prospero-lld" --shared -soname libScePsml.prx -o "$work/libScePsml.so" "$work/stub.o"
++python3 "$root/tools/gen_prx_descriptor.py" "$work/desc.c" pw_psml_function
++for unit in "$root/wine/ps5/pw_psml_prx.c" "$work/desc.c"; do
++    "$sdk/bin/prospero-clang" -std=c11 -O2 -Wall -Wextra -Werror -fPIC -I"$root/wine/ps5" -c "$unit" \
++        -o "$work/$(basename "$unit" .c).o"
++done
++"$sdk/bin/prospero-lld" --shared -Bsymbolic -T "$pie" -T "$root/wine/ps5/prx_eh_frame.ld" --eh-frame-hdr \
++    -soname pw_psml.prx -z defs -o "$work/pw_psml.shared.elf" "$work/pw_psml_prx.o" "$work/desc.o" \
++    "$work/libScePsml.so" --as-needed "$sdk"/target/lib/*.so
++"$tool" link --module --in "$work/pw_psml.shared.elf" --out "$work/pw_psml.elf" \
++    --stub-dir "$sdk/target/lib" --stub "$work/libScePsml.so" --stub-library libScePsml=libScePsml_mfsr2 \
++    --module-sdk 0x02000009 --companion-sdk 0x08050001 --file-name pw_psml.prx
++"$tool" self --sign --in "$work/pw_psml.elf" --out "$prx/sce_module/pw_psml.prx"
+diff --git a/wine/ps5/pw_psml_prx.c b/wine/ps5/pw_psml_prx.c
+new file mode 100644
+index 0000000..00cbafa
+--- /dev/null
++++ b/wine/ps5/pw_psml_prx.c
+@@ -0,0 +1,36 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* pw_psml.prx: where PSSR's functions are.
++ *
++ * libScePsml exports them from a second library of its own,
++ * libScePsml_mfsr2, and sceKernelDlsym looks only in the library named like
++ * the module (0x80020003, measured on 14.23). A game imports them, so this
++ * module does, and nothing else: only a title that has loaded libScePsml
++ * loads it (native/pw_psml_ps5.c), and a console that refuses the import
++ * refuses this module alone. */
++#include <stddef.h>
++
++#define PW_PSML_IMPORT(name) extern int scePsmlMfsr2##name(void);
++PW_PSML_IMPORT(Init)
++PW_PSML_IMPORT(GetSharedResourcesInitRequirement)
++PW_PSML_IMPORT(CreateSharedResources)
++PW_PSML_IMPORT(GetContextInitRequirement)
++PW_PSML_IMPORT(CreateContext)
++PW_PSML_IMPORT(ReleaseContext)
++PW_PSML_IMPORT(GetDispatchPacketsSizeInDwords)
++PW_PSML_IMPORT(GetDispatchPackets)
++
++/* In PW_PSML_FUNCTIONS's order (native/pw_psml_ps5.h). */
++const void *pw_psml_function(unsigned int index)
++{
++    switch (index) {
++    case 0: return (const void *)scePsmlMfsr2Init;
++    case 1: return (const void *)scePsmlMfsr2GetSharedResourcesInitRequirement;
++    case 2: return (const void *)scePsmlMfsr2CreateSharedResources;
++    case 3: return (const void *)scePsmlMfsr2GetContextInitRequirement;
++    case 4: return (const void *)scePsmlMfsr2CreateContext;
++    case 5: return (const void *)scePsmlMfsr2ReleaseContext;
++    case 6: return (const void *)scePsmlMfsr2GetDispatchPacketsSizeInDwords;
++    case 7: return (const void *)scePsmlMfsr2GetDispatchPackets;
++    default: return NULL;
++    }
++}
 -- 
 2.43.0
 

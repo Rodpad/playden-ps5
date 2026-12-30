@@ -28,6 +28,8 @@ The runtime kit (capability `fsr-pssr`) has three parts of it, all in `tools/kit
   command list where FSR would run.
 - `ps5-mesa.patch`: the Vulkan driver replaces that marker with the commands Sony's `libScePsml` writes for PSSR.
 - `prospero-win.patch`: the title loads `libScePsml` at its start when its `param.json` puts it in PS5 Pro mode
-  (`src/runtime/title_parameters.h`).
+  (`src/runtime/title_parameters.h`). Its functions are in a second library of that module, `libScePsml_mfsr2`, where
+  `sceKernelDlsym` doesn't look, so `pw_psml.prx` in the runtime imports them and the title tells the driver where they
+  are. `native-tool.patch` lets the module builder (ps5-native-app-boilerplate) name that library.
 
 `make_kit.py` puts them into a released kit. The kit it makes from 0.52 is the one `dependencies.lock.json` names.

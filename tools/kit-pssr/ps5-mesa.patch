@@ -1,7 +1,7 @@
 From 410200d00f13c68aa4ab8c7f66ea3458a9a2e408 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 12:20:39 +0000
-Subject: [PATCH] radv/ps5: PSSR from a command buffer
+Subject: [PATCH 1/2] radv/ps5: PSSR from a command buffer
 
 ---
  src/amd/vulkan/meson.build                  |   3 +
@@ -1235,6 +1235,81 @@ index e3063d7..d284a2f 100644
  };
  
  struct radv_ps5_cs {
+-- 
+2.43.0
+
+
+From 5617d64f283c5b663eac1b08fcea63d4d833ca0f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 13:31:39 +0000
+Subject: [PATCH 2/2] radv/ps5: take PSSR's functions from the title
+
+They are in libScePsml's second library, where sceKernelDlsym does not look.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_013tqVSKvhR9YZQRiWEypk9K
+---
+ src/amd/vulkan/winsys/ps5/radv_ps5_psml.c | 40 +++++++++++------------
+ 1 file changed, 20 insertions(+), 20 deletions(-)
+
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_psml.c b/src/amd/vulkan/winsys/ps5/radv_ps5_psml.c
+index 3dd133f..96a4cfb 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_psml.c
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_psml.c
+@@ -21,7 +21,6 @@
+ 
+ int sceSysmoduleLoadModule(uint16_t id);
+ int sceSysmoduleGetModuleHandleInternal(uint32_t id, int32_t *handle);
+-int sceKernelDlsym(int32_t handle, const char *symbol, void **address);
+ #endif
+ 
+ /* libScePsml's records and functions, as the public PS5 reimplementations
+@@ -158,25 +157,26 @@ psml_load(struct psml_functions *fn)
+            (int)handle);
+    if (found != 0 || handle < 0)
+       return loaded != 0 ? loaded : RADV_PS5_PSSR_NO_LIBRARY;
+-#define PSML_RESOLVE(name)                                                                                             \
+-   do {                                                                                                                \
+-      void *address = NULL;                                                                                            \
+-      const int status = sceKernelDlsym(handle, "scePsmlMfsr2" #name, &address);                                       \
+-      if (status != 0 || !address) {                                                                                   \
+-         fprintf(stderr, "radv/ps5: pssr: libScePsml has no scePsmlMfsr2" #name ": 0x%08x\n", (unsigned)status);         \
+-         return RADV_PS5_PSSR_NO_LIBRARY;                                                                              \
+-      }                                                                                                                \
+-      memcpy(&fn->name, &address, sizeof(address));                                                                    \
+-   } while (0)
+-   PSML_RESOLVE(Init);
+-   PSML_RESOLVE(GetSharedResourcesInitRequirement);
+-   PSML_RESOLVE(CreateSharedResources);
+-   PSML_RESOLVE(GetContextInitRequirement);
+-   PSML_RESOLVE(CreateContext);
+-   PSML_RESOLVE(ReleaseContext);
+-   PSML_RESOLVE(GetDispatchPacketsSizeInDwords);
+-   PSML_RESOLVE(GetDispatchPackets);
+-#undef PSML_RESOLVE
++   /* They are in the module's second library, libScePsml_mfsr2, which
++    * sceKernelDlsym does not search: the title imports them and says where
++    * they are (prospero-win's native/pw_psml_ps5.h), in this order. */
++   const char *const text = getenv("PW_PSML_FUNCTIONS");
++   void *const *const table = text ? (void *const *)(uintptr_t)strtoull(text, NULL, 16) : NULL;
++   if (!table) {
++      fprintf(stderr, "radv/ps5: pssr: the title did not say where libScePsml's functions are\n");
++      return RADV_PS5_PSSR_NO_LIBRARY;
++   }
++   unsigned next = 0;
++#define PSML_TAKE(name) memcpy(&fn->name, &table[next++], sizeof(fn->name))
++   PSML_TAKE(Init);
++   PSML_TAKE(GetSharedResourcesInitRequirement);
++   PSML_TAKE(CreateSharedResources);
++   PSML_TAKE(GetContextInitRequirement);
++   PSML_TAKE(CreateContext);
++   PSML_TAKE(ReleaseContext);
++   PSML_TAKE(GetDispatchPacketsSizeInDwords);
++   PSML_TAKE(GetDispatchPackets);
++#undef PSML_TAKE
+    return 0;
+ }
+ 
 -- 
 2.43.0
 

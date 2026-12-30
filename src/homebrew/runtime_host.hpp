@@ -521,6 +521,9 @@ inline constexpr const char* kPlayRefusalPublisherUnsupported = "publisher-unsup
 // The pack lists the game as untested and the player hasn't been told yet: the UI says so, then plays
 // with Play(…, untested_seen = true).
 inline constexpr const char* kPlayRefusalPublisherUntested = "publisher-untested";
+// Play found that the title has to be registered again for the settings it just published (title_pro_mode_current): the
+// controller has it updated and starts the game after that.
+inline constexpr const char* kPlayRefusalTitleProMode = "title-pro-mode";
 // RuntimeLaunchView::code of a failed session the publisher refused because the account doesn't hold the game yet
 // (#1275): the message says how to add it, and the UI shows it instead of "couldn't start".
 inline constexpr const char* kLaunchPublisherNotActivated = "publisher-not-activated";

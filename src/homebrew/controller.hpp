@@ -468,6 +468,7 @@ class Controller {
   // may start without syncing after a failed check, and what Play shows meanwhile.
   std::map<GameId, bool> sync_before_play_;
   std::vector<GameId> plays_ready_;
+  std::vector<GameId> plays_again_;  // refused with kPlayRefusalTitleProMode: Play again, which updates the title first
   // Plays that run a program from the game folder once (Simulation::TakeRuntimeSetupPrograms), until handed to the
   // runtime; a plain Play of the game drops its entry.
   std::map<GameId, std::string> setup_programs_;

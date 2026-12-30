@@ -31,6 +31,7 @@ def main():
     parser.add_argument("base", type=Path, help="the released kit's folder (playden-kit)")
     parser.add_argument("title", type=Path, help="prospero-win's dist/FAKE78000, from a clean checkout")
     parser.add_argument("driver", type=Path, help="libvulkan.prx")
+    parser.add_argument("imports", type=Path, help="pw_psml.prx (prospero-win's tools/build_psml_prx.sh)")
     parser.add_argument("libraries", type=Path, help="the folder with the FidelityFX libraries")
     parser.add_argument("driver_revision", help="the driver's Mesa commit")
     parser.add_argument("output", type=Path, help="the new kit's folder; must not exist")
@@ -58,10 +59,12 @@ def main():
 
     runtime = args.output / manifest["runtime"]["path"]
     put(args.driver, runtime / "lib/wine/x86_64-unix/libvulkan.prx")
+    put(args.imports, runtime / "lib/wine/x86_64-unix/pw_psml.prx")
     for name in LIBRARIES:
         put(args.libraries / name, runtime / "lib/wine/x86_64-windows" / name)
-    manifest["runtime"]["module_counts"]["x86_64-windows"] = sum(
-        1 for path in (runtime / "lib/wine/x86_64-windows").iterdir() if path.is_file())
+    for side in ("x86_64-unix", "x86_64-windows"):
+        manifest["runtime"]["module_counts"][side] = sum(
+            1 for path in (runtime / "lib/wine" / side).iterdir() if path.is_file())
     inventory = {path.relative_to(runtime).as_posix(): digest(path) for path in runtime.rglob("*")
                  if path.is_file() and path.name != "runtime-inventory.json"}
     dump(runtime / "runtime-inventory.json", inventory)

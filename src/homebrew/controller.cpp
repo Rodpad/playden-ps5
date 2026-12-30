@@ -1730,6 +1730,9 @@ void Controller::TickRuntime() {
   if (installs_) std::erase_if(plays, [this](GameId id) { return installs_->Locked(id); });
   std::erase_if(plays, [this](GameId id) { return HoldForDropFolder(id, DropFolderNext::kPlay); });
   plays.insert(plays.end(), opened_plays.begin(), opened_plays.end());
+  // The worker held these back until their title is registered again; it reads as out of date now, so this updates it.
+  plays.insert(plays.end(), plays_again_.begin(), plays_again_.end());
+  plays_again_.clear();
   {
     const auto prepared_shared = runtime_->Shared();
     const auto& prepared = *prepared_shared;
@@ -2059,6 +2062,12 @@ void Controller::TickRuntime() {
       if (const auto code = snapshot.play_refusal_codes.find(NumberIn(snapshot, id)); code != snapshot.play_refusal_codes.end()) {
         if (code->second == kPlayRefusalPublisherSignIn) model_.NotifyPublisherSignInNeeded(id);
         else if (code->second == kPlayRefusalPublisherUntested) model_.NotifyPublisherUntested(id);
+        else if (code->second == kPlayRefusalTitleProMode &&
+                 std::any_of(snapshot.installs.begin(), snapshot.installs.end(), [&](const auto& view) {
+                   return view.game == id && view.state == runtime::PreparationState::kReady && !view.recovery_pending &&
+                          !view.title_current;
+                 }))
+          plays_again_.push_back(id);
         if (code->second != kPlayRefusalPublisherUntested) untested_held_.erase(id);
       } else {
         untested_held_.erase(id);
@@ -2314,7 +2323,9 @@ void Controller::TickRuntime() {
       game.can_play = false; game.can_prepare = false;
     }
     // A retry is in flight: do not republish its previous refusal as a new outcome.
-    if (play_queued_.count(id) || sync_before_play_.count(id)) game.play_detail.clear();
+    if (play_queued_.count(id) || sync_before_play_.count(id) || play_after_prepare_.count(id) ||
+        std::find(plays_again_.begin(), plays_again_.end(), id) != plays_again_.end())
+      game.play_detail.clear();
     if (game.ready && cloud_busy_.count(id) && game.play_detail.empty()) game.play_detail = "Waiting for Cloud saves to finish.";
     // Preparation and Play may extract a publisher's runtime first: its step and progress show on
     // the Play button.

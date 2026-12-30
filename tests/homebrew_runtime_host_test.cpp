@@ -443,6 +443,16 @@ void FsrUpscalingRegistersAPs5ProTitle(bool on_from_the_start) {
     on = !on;
     pssr = on;
     ++revision;
+    if (change == 2) {
+      // Play pressed before the saved settings were applied (Clair Obscur's first run): it applies them itself, and
+      // doesn't start the game in the title made for the old ones.
+      const auto plays = host.Snapshot().plays_handled;
+      host.Play(220);
+      const auto played = WaitFor(host, [plays](const RuntimeSnapshot& s) { return s.plays_handled > plays; }, 60);
+      CHECK(!played.play_refusals_for_player.count(220) && played.play_refusals.count(220) && played.play_refusal_codes.count(220));
+      CHECK(played.play_refusal_codes.at(220) == kPlayRefusalTitleProMode && !played.launch);
+      CHECK(!played.installs[0].title_current && !played.installs[0].title_pro_mode_current);
+    }
     // Saving the settings publishes them; the title then waits for Update.
     const auto handled = host.Snapshot().maintenance_handled;
     host.Maintain(220, RuntimeMaintenance::kApplySettings);
@@ -9069,7 +9079,7 @@ void StuckMovedGameOffersRecreateBottle() {
   const auto title = host.Snapshot().installs.at(0).title_id;
   host.Play(220);
   const auto played = WaitFor(host, [](const RuntimeSnapshot& s) { return s.handoff_ready || s.play_refusals.count(220); }, 30);
-  CHECK(played.play_refusals.count(220) &&
+  CHECK(!played.play_refusals_for_player.count(220) && played.play_refusals.count(220) &&
         played.play_refusals.at(220).find("Use Maintenance > Recreate bottle on the game page") != std::string::npos);
   const auto before = host.Snapshot().prepares_handled;
   host.Prepare({220, std::string(kNewGames) + "/220", "internal", "Half-Life \"2\""});
