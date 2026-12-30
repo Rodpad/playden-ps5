@@ -1074,6 +1074,39 @@ void TakeCloudReplacesLocalSaves() {
   }
 }
 
+// A game that rotates its autosaves removes an old one in the session that writes a new one: nothing asks, the Cloud's
+// copy goes too and is kept as a version. Saves that are gone with nothing new written still ask.
+void SavesTheGameClearedDontAsk() {
+  SaveFixture test("game-cleared");
+  const std::string folder = SaveFixture::kFolder;
+  FakeCloud cloud;
+  CloudSync sync(cloud.Hooks());
+  test.location.owned = true;
+  const auto check = [&] { return sync.Check(test.session, test.location, test.cancel); };
+  WriteText(test.docs / "slot.sav", "forty hours of play");
+  WriteText(test.docs / "auto1.sav", "autosave one");
+  WriteText(test.docs / "auto2.sav", "autosave two");
+  CHECK(sync.Apply(test.session, test.location, check(), Resolution::kAutomatic, true, test.cancel).ok && cloud.files.size() == 3);
+  std::filesystem::remove(test.docs / "auto1.sav");
+  auto plan = check();
+  CHECK(plan.status == PlanStatus::kConflict && plan.deleted_here == 1);  // nothing new: lost, or deleted on purpose?
+  WriteText(test.docs / "auto3.sav", "autosave three");
+  WriteText(test.docs / "slot.sav", "forty-one hours of play");
+  plan = check();
+  CHECK(plan.status == PlanStatus::kReady && plan.uploads == 2 && plan.remote_deletes == 1 && plan.conflicts == 0);
+  const auto outcome = sync.Apply(test.session, test.location, plan, Resolution::kAutomatic, false, test.cancel);
+  CHECK(outcome.ok && !cloud.files.count(folder + "auto1.sav") && cloud.files.size() == 3);
+  bool kept = false;
+  for (const auto& version : CloudSync::Versions(test.location.state_root)) kept |= version.cloud && version.files >= 1;
+  CHECK(kept && check().status == PlanStatus::kUpToDate);
+  // Most of the saves gone is no clean-up by the game.
+  std::filesystem::remove(test.docs / "auto2.sav");
+  std::filesystem::remove(test.docs / "auto3.sav");
+  WriteText(test.docs / "slot.sav", "x");
+  plan = check();
+  CHECK(plan.status == PlanStatus::kConflict);
+}
+
 // An empty save file, as a crash or a full drive leaves, never replaces one with data by itself, on either side.
 void EmptySavesAreAsked() {
   SaveFixture test("empty");
@@ -1942,6 +1975,7 @@ int main() {
   OwnedSavesNeedNoConfirmation();
   PlayedOnSavesUploadWithoutAsking();
   TakeCloudReplacesLocalSaves();
+  SavesTheGameClearedDontAsk();
   SavesLeftOutStayAsTheyAre();
   ChangedSavesAreNotReplaced();
   AmbiguousNamesStillSeeTheLocalSave();

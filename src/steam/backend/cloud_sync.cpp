@@ -927,6 +927,34 @@ CloudPlan CloudSync::Check(const StoredSession& session, const GameSaveLocation&
         if (decision.action == Action::kUpload) decision.action = Action::kConflict;
     }
   }
+  // A game that clears out saves of its own (an autosave slot it rotates, as Clair Obscur does) leaves them missing here
+  // and unchanged in the Cloud, which asks "deleted here?" after every such session. When the same session also wrote
+  // saves that go up, the saves are this account's own, and what is gone is the smaller part of what was here, the
+  // game did it: the Cloud's copies go too, as Steam does, after a copy of them is kept. Saves that are simply
+  // gone, with nothing new written, still ask.
+  if (trusted && location.owned) {
+    std::size_t gone = 0, stay = 0, written = 0;
+    std::uint64_t gone_bytes = 0, stay_bytes = 0;
+    bool other = false;
+    for (const auto& decision : plan.decisions) {
+      if (decision.action == Action::kConflict && decision.reason == ConflictReason::kDeletedHere) {
+        ++gone;
+        gone_bytes += decision.remote_fact.size;
+      } else if (decision.action == Action::kConflict || decision.action == Action::kUnavailable) {
+        other = true;
+      } else if (decision.local_fact.present) {
+        ++stay;
+        stay_bytes += decision.local_fact.size;
+        if (decision.action == Action::kUpload) ++written;
+      }
+    }
+    if (gone > 0 && !other && written > 0 && gone <= stay && gone_bytes <= stay_bytes)
+      for (auto& decision : plan.decisions)
+        if (decision.action == Action::kConflict) {
+          decision.action = Action::kDeleteRemote;
+          decision.reason = ConflictReason::kNone;
+        }
+  }
   bool empty_here = false;
   for (const auto& decision : plan.decisions) {
     if (decision.action == Action::kUnavailable) continue;
