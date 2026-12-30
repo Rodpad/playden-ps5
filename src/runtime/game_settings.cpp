@@ -411,9 +411,16 @@ std::vector<SettingDefinition> BuildCatalogue() {
                           "64 at a time, the older default. Freezes the console in some games: try it only if a game "
                           "draws wrong in Wave32."}},
                         "wave32"));
-  list.push_back(Choice("frame_latency", "Frame latency", "How many frames can wait in the queue.",
-                        "dxgi.maxFrameLatency · d3d9.maxFrameLatency", G::kGraphics,
-                        {{"game", "Game default", ""}, {"1", "1", "Lowest delay."}, {"2", "2", ""}, {"3", "3", ""}},
+  // Direct3D 9-11 takes it in dxvk.conf, Direct3D 12 in vkd3d-proton's own variable (RenderBottleEnvironment). One
+  // frame is the least both know: 0 leaves DXVK's cap off, and vkd3d-proton ignores it. The earlier value 3, which is
+  // what games get anyway, is dropped when a record or a recipe loads.
+  list.push_back(Choice("frame_latency", "Reduce latency",
+                        "Lets fewer finished frames wait for the TV, so the game answers the controller sooner. Can "
+                        "lower the frame rate.",
+                        "dxgi.maxFrameLatency · d3d9.maxFrameLatency · VKD3D_SWAPCHAIN_LATENCY_FRAMES", G::kGraphics,
+                        {{"game", "Normal", "The game's usual queue, up to 3 frames in most games."},
+                         {"2", "2 frames", "Less delay."},
+                         {"1", "1 frame", "Least delay. Most likely to lower the frame rate."}},
                         "game", 2));
   list.push_back(Choice("reported_gpu", "Reported graphics card", "Which GPU maker the game is told it runs on.",
                         "dxgi.customVendorId", G::kGraphics,
@@ -2134,6 +2141,17 @@ bool BuildEffectiveSettings(const GameRecipe& recipe, const SettingsPreset* pres
   }
   // vkd3d-proton's entry follows the Direct3D 12 row the same way, whoever wrote the list.
   out.vkd3d_proton = out.values["d3d12"].value == "vkd3d-proton";
+  // Reduce latency the same way, in a game with vkd3d-proton: a VKD3D_SWAPCHAIN_LATENCY_FRAMES typed there wins.
+  if (auto latency = out.values.find("frame_latency");
+      out.vkd3d_proton && latency != out.values.end() && latency->second.available) {
+    const auto& environment = out.values["environment"];
+    if (environment.available && EnvironmentSetsName(environment.value, "VKD3D_SWAPCHAIN_LATENCY_FRAMES")) {
+      latency->second.available = false;
+      latency->second.reason = "Environment variables set VKD3D_SWAPCHAIN_LATENCY_FRAMES.";
+      const auto typed = EnvironmentValueOf(environment.value, "VKD3D_SWAPCHAIN_LATENCY_FRAMES");
+      if (typed == "1" || typed == "2") latency->second.shown = typed;
+    }
+  }
   // A VKD3D_FEATURE_LEVEL typed in Environment variables is what the bottle gets (RenderBottleEnvironment), so
   // Reported feature level says so rather than show a level the game never sees, and shows that level when it is one
   // of the row's (a recipe from before the row sets 12_2 this way). Only as `shown`: the row's own value stays, so a
@@ -3185,6 +3203,9 @@ bool ParseRecipeFile(std::string_view text, GameRecipe* recipe, std::string* rea
   if (out.dll_overrides.size() && !IsProsperoDllOverrides(out.dll_overrides)) return fail("recipe dll_overrides are invalid");
   if (!settings_only && out.architecture != "pe32" && out.architecture != "pe64")
     return fail("architecture must be pe32 or pe64");
+  // A recipe shared while Reduce latency still offered 3 frames gets Normal; it is not refused.
+  if (const auto latency = out.defaults.find("frame_latency"); latency != out.defaults.end() && latency->second == "3")
+    out.defaults.erase(latency);
   for (const auto& [id, value] : out.defaults) {
     std::string why;
     // A settings-only recipe's launch option names one of the entries Playden fills in.
@@ -3296,6 +3317,10 @@ bool RecordFromValue(const storage_json::Value& root, GameSettingsRecord* out) {
   if (const auto waves = out->overrides.find("pixel_shader_waves");
       waves != out->overrides.end() && waves->second == "auto")
     out->overrides.erase(waves);
+  // Reduce latency "3" (Frame latency's) is gone; such a record takes the default, Normal.
+  if (const auto latency = out->overrides.find("frame_latency");
+      latency != out->overrides.end() && latency->second == "3")
+    out->overrides.erase(latency);
   // A malformed choice is dropped (the game falls back to Playden's recipe), not the record.
   if (const auto* chosen = root.Find("community_recipe"); chosen && chosen->is_object()) {
     const auto* id = chosen->Find("id");
@@ -5113,6 +5138,10 @@ std::vector<RegistryValue> RenderBottleEnvironment(const EffectiveSettings& sett
     listed["VKD3D_FEATURE_LEVEL"] =
         row != settings.values.end() && row->second.available && !row->second.value.empty() ? row->second.value : "12_0";
   }
+  // Reduce latency for Direct3D 12, which doesn't read dxvk.conf's. Normal writes nothing: vkd3d-proton's own 3 frames.
+  if (settings.vkd3d_proton && !listed.count("VKD3D_SWAPCHAIN_LATENCY_FRAMES"))
+    if (const auto& latency = OptionalValue(settings, "frame_latency"); latency.available && latency.value != "game")
+      listed["VKD3D_SWAPCHAIN_LATENCY_FRAMES"] = latency.value;
   // A Frame limit on a display-120hz runtime replaces a VKD3D_FRAME_RATE typed in Environment variables: the display
   // paces the cap, or, for 30 at 120 Hz output, vkd3d-proton's own limiter does.
   if (FrameLimitOwnsCap(settings)) {

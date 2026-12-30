@@ -3895,6 +3895,42 @@ int main(int argc, char** argv) {
     no_vkd3d.environment = true;
     CHECK(BuildEffectiveSettings(*expedition, nullptr, {}, no_vkd3d, &other, &error));
     CHECK(!other.values.at("d3d12_feature_level").available && feature_level(other).empty());
+    // Reduce latency reaches Direct3D 12 through vkd3d-proton's own variable and the other versions through dxvk.conf.
+    // Normal writes neither, and takes a value written earlier back out of the bottle.
+    const auto queue = [](const EffectiveSettings& from) -> std::string {
+      for (const auto& value : RenderBottleEnvironment(from, {}))
+        if (value.name == "VKD3D_SWAPCHAIN_LATENCY_FRAMES") return value.data;
+      return "missing";
+    };
+    auto latency_kit = kit;
+    latency_kit.dxvk_config = true;
+    CHECK(BuildEffectiveSettings(*expedition, nullptr, {}, latency_kit, &other, &error));
+    CHECK(other.values.at("frame_latency").available && other.values.at("frame_latency").value == "game");
+    CHECK(queue(other).empty() && RenderDxvkConfig(other).find("maxFrameLatency") == std::string::npos);
+    for (const auto* frames : {"1", "2"}) {
+      CHECK(BuildEffectiveSettings(*expedition, nullptr, {{"frame_latency", frames}}, latency_kit, &other, &error));
+      CHECK(queue(other) == "\"" + std::string(frames) + "\"");
+      CHECK(RenderDxvkConfig(other).find("dxgi.maxFrameLatency = " + std::string(frames) + "\n") != std::string::npos);
+    }
+    // Without vkd3d-proton only dxvk.conf has it.
+    CHECK(BuildEffectiveSettings(*expedition, nullptr, {{"d3d12", "wine"}, {"frame_latency", "1"}}, latency_kit, &other,
+                                 &error));
+    CHECK(queue(other).empty() && RenderDxvkConfig(other).find("d3d9.maxFrameLatency = 1\n") != std::string::npos);
+    // A number typed in Environment variables wins, and the row says so.
+    CHECK(BuildEffectiveSettings(*expedition, nullptr,
+                                 {{"frame_latency", "2"}, {"environment", "VKD3D_SWAPCHAIN_LATENCY_FRAMES=1"}}, latency_kit,
+                                 &other, &error));
+    CHECK(queue(other) == "\"1\"" && !other.values.at("frame_latency").available);
+    CHECK(other.values.at("frame_latency").shown == "1" && other.values.at("frame_latency").value == "2" &&
+          other.values.at("frame_latency").reason == "Environment variables set VKD3D_SWAPCHAIN_LATENCY_FRAMES.");
+    // There is no 0, and the earlier 3 is dropped from a saved record and from a recipe.
+    CHECK(!ValidateSettingValue(*expedition, "frame_latency", "0", nullptr));
+    {
+      GameSettingsRecord earlier;
+      std::string why;
+      CHECK(ParseGameSettingsRecord(R"({"preset":"","overrides":{"frame_latency":"3","vsync":"on"}})", &earlier, &why));
+      CHECK(earlier.overrides.size() == 1 && earlier.overrides.count("vsync"));
+    }
     // A value outside the list is ignored, as for any row.
     CHECK(BuildEffectiveSettings(*expedition, nullptr, {{"d3d12_feature_level", "13_0"}}, kit, &other, &error));
     CHECK(feature_level(other) == "\"12_0\"");

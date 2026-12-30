@@ -408,6 +408,9 @@ void Share() {
     CHECK(moved.values.at("d3d12_feature_level").available && moved.values.at("d3d12_feature_level").value == "12_2");
     const auto moved_share = BuildSettingsOnlyRecipe(env_base, from_env, moved, playden::GameRef::Steam(274520), "Darkwood");
     CHECK(moved_share.recipe.defaults.at("d3d12_feature_level") == "12_2");
+    // A recipe shared while Reduce latency still offered 3 frames loads, with Normal; 2 and 1 stay.
+    CHECK(!Read("\"frame_latency\": \"3\", \"program\": \"Bin/Old.exe\"").recipe.defaults.count("frame_latency"));
+    CHECK(Read("\"frame_latency\": \"2\", \"program\": \"Bin/Old.exe\"").recipe.defaults.at("frame_latency") == "2");
   }
   // Memory fault fixes is shared once a player turns it on; left Off it stays out, so the share still loads in a
   // Playden from before the row.
