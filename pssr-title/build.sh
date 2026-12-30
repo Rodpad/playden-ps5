@@ -23,7 +23,7 @@ $tool link --in $work/pie.elf --out $work/eboot.elf --stub-dir $sdk/target/lib -
 app=$here/FAKE78990; rm -rf $app; mkdir -p $app/sce_sys $app/sce_module
 $tool self --sign --in $work/eboot.elf --out $app/eboot.bin --magic 0x1D3D154F
 cp $W/kit-out/playden-kit/titles/any-title-147b252/sce_module/libc.prx $W/prx/sce_module/pw_psml.prx $app/sce_module/
-cp $root/sce_sys/icon0.png $app/sce_sys/
+cp $here/icon0.png $app/sce_sys/
 python3 - "$root/sce_sys/param-radv.json" $app/sce_sys/param.json <<'P'
 import json,sys
 p=json.load(open(sys.argv[1]))
