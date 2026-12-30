@@ -11084,16 +11084,15 @@ void Simulation::rebuild_view() {
         view_.subtitle = "The PS5 user changed. Playden closes and opens again with their own accounts and settings.";
         view_.legends.clear();
     } else if (state_.navigation.route == Route::Startup && state_.root_access_missing && state_.ps5_owner_question) {
-        view_.title = "Whose Playden is this?";
-        view_.subtitle = "Each PS5 user has their own accounts and settings now. " +
+        view_.title = state_.ps5_user_name.empty() ? std::string("Use the existing accounts?")
+                                                   : "Use the existing accounts for " + state_.ps5_user_name + "?";
+        view_.subtitle = "Playden now keeps separate accounts and settings for each PS5 user. " +
             (state_.ps5_owner_account.empty()
-                 ? std::string("Playden was already set up on this console. ")
-                 : "Playden was already set up on this console, signed in to Steam as " + state_.ps5_owner_account + ". ") +
-            "Installed games stay shared.";
-        row("ps5-owner-mine", RowKind::Action, "This is mine", "ps5-owner-mine");
-        row("ps5-owner-new", RowKind::Action,
-            state_.ps5_user_name.empty() ? "Not mine: start fresh" : "Not mine: start fresh as " + state_.ps5_user_name,
-            "ps5-owner-new");
+                 ? std::string()
+                 : "The existing ones were last signed in to Steam as " + state_.ps5_owner_account + ". ") +
+            "Start fresh if they belong to somebody else. Installed games are shared.";
+        row("ps5-owner-mine", RowKind::Action, "Yes, use them", "ps5-owner-mine");
+        row("ps5-owner-new", RowKind::Action, "No, start fresh", "ps5-owner-new");
         row("root-quit", RowKind::Action, "Quit to Home", "root-quit");
         view_.legends = {"Cross Select"};
     } else if (state_.navigation.route == Route::Startup && state_.root_access_missing) {

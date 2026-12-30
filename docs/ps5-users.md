@@ -14,10 +14,10 @@ The first PS5 user keeps everything where it was, in `/data/playden/user/`. Ever
 
 ## The first start after the update
 
-Playden can't know which PS5 user set it up, so it asks: **Whose Playden is this?**, with the name of the Steam account
-that is signed in. **This is mine** keeps it for the user at the console. **Not mine** starts fresh and leaves it for its
-owner, who is asked when they open Playden. If the wrong user took it, delete `/data/playden/user/ps5-owner.v1` over FTP
-while Playden is closed: the next start asks again.
+Playden can't know which PS5 user set it up, so it asks: **Use the existing accounts for (PS5 user)?** It
+names the Steam account that was signed in last. **Yes, use them** keeps them for the user at the console. **No, start
+fresh** leaves them for their owner, who is asked when they open Playden. If the wrong user took them, delete
+`/data/playden/user/ps5-owner.v1` over FTP while Playden is closed: the next start asks again.
 
 ## Switching PS5 users while Playden runs
 

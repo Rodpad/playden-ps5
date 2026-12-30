@@ -3105,9 +3105,9 @@ void live_ps5_users() {
         Simulation model({}, {}, ModelMode::Live);
         model.AskPs5Owner("synthetic", "Second");
         const auto& view = model.view();
-        check(view.title == "Whose Playden is this?" && view.subtitle.find("signed in to Steam as synthetic") != std::string::npos,
+        check(view.title == "Use the existing accounts for Second?" && view.subtitle.find("signed in to Steam as synthetic") != std::string::npos,
               "ps5 owner: the question names the Steam account");
-        check(view.rows.size() == 3 && view.rows[1].title == "Not mine: start fresh as Second", "ps5 owner: names the PS5 user");
+        check(view.rows.size() == 3 && view.rows[0].title == "Yes, use them" && view.rows[1].title == "No, start fresh", "ps5 owner: use them or start fresh");
         for (const char* name : {"connect", "options", "circle", "triangle", "r1", "search", "route:settings", "up"})
             check(!model.action(name), "ps5 owner: other actions do nothing");
         check(!model.TakePs5OwnerAnswer(), "ps5 owner: no answer yet");

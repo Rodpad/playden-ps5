@@ -137,7 +137,7 @@ int main(int argc,char** argv) {
     }
     {
       Simulation owner({}, {}, ModelMode::Live);
-      owner.AskPs5Owner("synthetic_account","Second player");
+      owner.AskPs5Owner("synthetic_account","Sixteen_Letters_");
       for(int i=0;i<16;++i) renderer.draw(owner,1920,1080);
       assert(renderer.capture_png(output/"ps5-owner.png",1920,1080));
       assert(renderer.diagnostics().focused_control_key=="ps5-owner-mine");

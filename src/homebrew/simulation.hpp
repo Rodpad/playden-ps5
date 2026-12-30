@@ -1687,7 +1687,7 @@ public:
     // Uninstall Playden (#868): the screen after it, with Quit to Home. `complete`: every file is gone (but
     // what `notes` says stays).
     void ShowPlaydenRemoved(bool complete, std::vector<std::string> notes);
-    // "Whose Playden is this?", in place of everything else: TakePs5OwnerAnswer has the answer, or the player quits.
+    // "Use the existing accounts?", in place of everything else: TakePs5OwnerAnswer has the answer, or the player quits.
     void AskPs5Owner(const std::string& steam_account, const std::string& ps5_user);
     std::optional<bool> TakePs5OwnerAnswer();
     // Another PS5 user is at the console: nothing of this one's is shown and no input is taken until they are back.
