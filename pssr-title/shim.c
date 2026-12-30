@@ -19,12 +19,12 @@ static int f_rel(void*c){(void)c;return 0;} static int f_size(void*c,uint32_t*w)
 static int f_disp(void*c,void*s,const float*p){(void)c;uint32_t*w=*(uint32_t**)s;w[0]=1;if(getenv("NEVER")||!(p[23]>0)||!(p[24]>p[23]))return 0x8a81000d;return 0;}
 static void*fn[8]={f_init,f_need,f_make,f_need,f_make,f_rel,f_size,f_disp};
 void pw_psml_ps5_preload(const char*p,void(*l)(const char*)){l(p);}
-void pw_psml_ps5_bind(const char*p,void(*l)(const char*)){char t[32];l(p);sprintf(t,"%lx",(unsigned long)fn);setenv("PW_PSML_FUNCTIONS",t,1);}
+void pw_psml_ps5_bind(const char*p,void(*l)(const char*)){char t[32];l(p);sprintf(t,"%lx",(unsigned long)fn);setenv("PW_PSML_LIBRARY",t,1);}
 #include "radv_ps5_pssr.h"
 struct dp{const uint32_t*i[6];float pe;uint32_t x,y,w,h;float j[2],ms[2],mo[2],dr[2];uint8_t r[4];uint32_t f;float sh;uint32_t more[15];};
 /* As the driver calls the library. */
 void radv_ps5_CmdSetCheckpoint(void*cb,const void*m){(void)cb;struct radv_ps5_pssr_call*c=(void*)m;static uint64_t ctx[4];static uint32_t d[8],w[0x800];
- void**t=(void**)strtoull(getenv("PW_PSML_FUNCTIONS"),0,16);c->result=0;if(c->op==1)c->context=(uint64_t)ctx;
+ void**t=(void**)strtoull(getenv("PW_PSML_LIBRARY"),0,16);c->result=0;if(c->op==1)c->context=(uint64_t)ctx;
  if(c->op==3){uint32_t n;((int(*)(void*,uint32_t*))t[6])(ctx,&n);struct{uint32_t*w;uint32_t n;}s={w,n};
   struct dp p={{d,d,d,d,c->exposure.image?d:0,0},1,0,0,c->render_width,c->render_height,{c->jitter[0],c->jitter[1]},{c->motion_scale[0],c->motion_scale[1]},{0,0},{c->near_plane,c->far_plane},{c->flags>>2&1},c->flags&3};
   c->result=((int(*)(void*,void*,void*))t[7])(ctx,&s,&p);}}

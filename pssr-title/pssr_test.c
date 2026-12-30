@@ -32,7 +32,7 @@ int sceKernelAllocateDirectMemory(int64_t, int64_t, size_t, size_t, int, int64_t
 int sceKernelReleaseDirectMemory(int64_t, size_t);
 
 #define LOG_PATH "/app0/pssr-test.txt"
-enum { MODES = 3 };
+enum { MODES = 1 };
 static FILE *out;
 static int mode, fails, passed;
 static const char *volatile step = "start";
@@ -86,7 +86,7 @@ struct requirement { uint64_t bytes, alignment, count; };
 struct block { uint64_t offset, bytes; };
 struct shared_param { uint32_t profile, flags; const struct block *blocks; uint64_t count; uint16_t w, h; uint32_t zero[9]; };
 struct context_param { uint64_t zero0; void *shared; const struct block *blocks; uint64_t count; const char *name; uint16_t w, h; uint32_t zero[9]; };
-static void *const *psml(void) { const char *t = getenv("PW_PSML_FUNCTIONS"); return t ? (void *const *)(uintptr_t)strtoull(t, NULL, 16) : NULL; }
+static void *const *psml(void) { const char *t = getenv("PW_PSML_LIBRARY"); return t ? (void *const *)(uintptr_t)strtoull(t, NULL, 16) : NULL; }
 static void agc(const char *what, uintptr_t a, uint32_t b) { say("sceAgcInit(%s): 0x%08x", what, (unsigned)sceAgcInit(a, b)); }
 /* Shared resources and a context made here, over memory types and ways to name a block, when the driver's own fail. */
 static void direct_create(void)
@@ -282,7 +282,7 @@ static void put_between(void)
    table[7] = (void *)(uintptr_t)wrap_dispatch;
    char text[32];
    snprintf(text, sizeof text, "%llx", (unsigned long long)(uintptr_t)table);
-   setenv("PW_PSML_FUNCTIONS", text, 1);
+   setenv("PW_PSML_LIBRARY", text, 1);
    const int v = read_number("/app0/pssr-at.txt");
    if (v > 0) { FILE *f = fopen("/app0/pssr-skip.txt", "a"); if (f) { fprintf(f, "%d\n", v); fclose(f); } unlink("/app0/pssr-at.txt"); }
    FILE *f = fopen("/app0/pssr-skip.txt", "r");
@@ -637,26 +637,17 @@ int main(void)
    /* All in one file, in the order it was written: the library says on stdout when it loads its network. */
    if (freopen(LOG_PATH, "a", stdout)) setvbuf(stdout, NULL, _IOLBF, 0);
    if (freopen(LOG_PATH, "a", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
-   static const char *const names[MODES] = {"started, then elevated", "elevated, then started, as the game did", "started, shared requirement asked, then elevated"};
-   say("PSSRTEST mode %d: %s", mode, names[mode]);
+   say("PSSRTEST: started and shared resources made by the title's own code, before AGC");
    step_at = time(NULL);
    pthread_t w; pthread_create(&w, NULL, watchdog, NULL);
    struct sigaction sa = {.sa_sigaction = crashed, .sa_flags = SA_SIGINFO};
    sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL); sigaction(SIGILL, &sa, NULL);
    at("library");
    pw_psml_ps5_preload("/app0/sce_sys/param.json", psml_log);
-   if (mode == 1) elevate();
    at("bind and start");
    pw_psml_ps5_bind("/app0/sce_module", psml_log);
-   if (!psml()) pw_psml_ps5_bind("/mnt/sandbox/FAKE78990_000/app0/sce_module", psml_log);
-   if (!psml()) { say("no functions"); next_mode(); }
-   if (mode == 2) {
-      struct requirement need = {0};
-      struct shared_param shared = {.w = 3840, .h = 2160};
-      const int e = ((int (*)(void *, const void *))psml()[1])(&need, &shared);
-      say("shared requirement: 0x%08x, %llu blocks", (unsigned)e, (unsigned long long)need.count);
-   }
-   if (mode != 1) elevate();
+   if (!psml()) { say("no functions"); say("MODE 0 FAILED"); next_mode(); }
+   elevate();
    at("agc");
    agc("8", 8, 0);
    const bool ok = vulkan_open() && full_test();

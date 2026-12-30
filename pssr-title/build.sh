@@ -24,7 +24,6 @@ $tool link --in $work/pie.elf --out $work/eboot.elf --stub-dir $sdk/target/lib -
 app=$here/FAKE78990; rm -rf $app; mkdir -p $app/sce_sys $app/sce_module
 $tool self --sign --in $work/eboot.elf --out $app/eboot.bin --magic 0x1D3D154F
 cp $W/kit-out/playden-kit/titles/any-title-147b252/sce_module/libc.prx $W/prx/sce_module/pw_psml.prx $app/sce_module/
-cp $W/kit-out/playden-kit/titles/any-title-147b252/lapy.elf $app/
 cp $root/sce_sys/icon0.png $app/sce_sys/
 python3 - "$root/sce_sys/param-radv.json" $app/sce_sys/param.json <<'P'
 import json,sys
@@ -33,5 +32,4 @@ p.update(titleId="FAKE78990",conceptId="78990",contentId="UP9000-FAKE78990_00-PS
 p["localizedParameters"]["en-US"]["titleName"]="PSSR test"
 json.dump(p,open(sys.argv[2],"w"),indent=2)
 P
-echo 1 > $app/elevate.txt
-chmod 755 $app/eboot.bin $app/lapy.elf $app/sce_module/*.prx; ls -laR $app
+chmod 755 $app/eboot.bin $app/sce_module/*.prx; ls -laR $app
