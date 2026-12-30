@@ -25,8 +25,9 @@ for unit in upscaler dx12 original pssr_map; do
 done
 for name in amd_fidelityfx_dx12 amd_fidelityfx_loader_dx12 amd_fidelityfx_upscaler_dx12; do
     { echo "LIBRARY $name.dll"; cat "$here/amd_fidelityfx.def"; } > "$work/$name.def"
-    # Sections as Wine's built-in libraries have them: mapped from the file as they are.
-    "$cc" -shared -s -static-libgcc -Wl,--file-alignment=4096,--section-alignment=4096,--no-insert-timestamp \
+    # Sections as Wine's built-in libraries have them: mapped from the file as they are. No time and no
+    # address taken from the build folder's name: the same sources give the same bytes.
+    "$cc" -shared -s -static-libgcc -Wl,--file-alignment=4096,--section-alignment=4096,--no-insert-timestamp,--disable-auto-image-base \
         -o "$work/$name.dll" "${objects[@]}" "$work/$name.def"
     python3 - "$work/$name.dll" <<'PY'
 import struct, sys

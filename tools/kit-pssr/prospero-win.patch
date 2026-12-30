@@ -1,0 +1,254 @@
+From fb0bf5c65098059a0e7cc9bd75d8b83973239a7d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 12:29:00 +0000
+Subject: [PATCH] Load PSSR's library for a title in PS5 Pro mode, and hand
+ games its call
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_013tqVSKvhR9YZQRiWEypk9K
+---
+ Makefile                  |  3 +-
+ PUBLICATION_ALLOWLIST.txt |  3 ++
+ native/pw_psml_ps5.c      | 61 +++++++++++++++++++++++++++++++++++++++
+ native/pw_psml_ps5.h      | 24 +++++++++++++++
+ native/wine64_main.c      |  7 +++++
+ tests/test_pw_psml_ps5.c  | 24 +++++++++++++++
+ tools/build_native.sh     |  2 +-
+ wine/ps5/pw_vulkan_radv.c |  7 +++++
+ 8 files changed, 129 insertions(+), 2 deletions(-)
+ create mode 100644 native/pw_psml_ps5.c
+ create mode 100644 native/pw_psml_ps5.h
+ create mode 100644 tests/test_pw_psml_ps5.c
+
+diff --git a/Makefile b/Makefile
+index d5206a1..5641f29 100644
+--- a/Makefile
++++ b/Makefile
+@@ -133,6 +133,7 @@ $(eval $(call test_rule,test_pw_invite_prompt,tests/test_pw_invite_prompt.c src/
+ $(eval $(call test_rule,test_pw_helper_notify,tests/test_pw_helper_notify.c src/pw_helper_notify.c,))
+ $(eval $(call test_rule,test_pw_helper_channel,tests/test_pw_helper_channel.c src/pw_helper_channel.c,))
+ $(eval $(call test_rule,test_pw_osk,tests/test_pw_osk.c src/pw_osk.c,))
++$(eval $(call test_rule,test_pw_psml_ps5,tests/test_pw_psml_ps5.c native/pw_psml_ps5.c,-DPW_PSML_PS5_HOST_TEST))
+ $(eval $(call test_rule,test_pw_osk_ps5,tests/test_pw_osk_ps5.c native/pw_osk_ps5.c src/pw_osk.c src/pw_result.c,-DPW_OSK_PS5_HOST_TEST))
+ $(eval $(call test_rule,test_pw_vm,tests/test_pw_vm.c src/pw_vm.c src/pw_vm_posix.c src/pw_result.c,))
+ $(eval $(call test_rule,test_pw_x86_block,tests/test_pw_x86_block.c src/pw_x86_block.c src/pw_x87.c src/pw_guest_fp.c src/pw_guest_call.c src/pw_vm.c src/pw_vm_posix.c,))
+@@ -196,7 +197,7 @@ $(eval $(call test_rule,test_pw_key_shared,tests/test_pw_key_shared.c,))
+ TESTS := test_pw_title_id test_pw_title_sandbox test_pw_title_runtime test_pw_publication_sha256 test_pw_title_publication_native test_pw_title_publication test_pw_title_publication_cpp test_pw_qpc_clock test_pw_key_shared test_pw_title_launch test_pw_title_session test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_sections test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_script_input test_pw_game_profile test_pw_steam_view test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+ 	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_usb_hid test_pw_spinner test_pw_wine_dl test_pw_wine_sink \
+-	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_nsiproxy_libc test_pw_launcher_render test_pw_pad test_pw_game_menu test_pw_input_switch test_pw_input_map test_pw_invite_prompt test_pw_helper_notify test_pw_helper_channel test_pw_osk test_pw_osk_ps5 \
++	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_nsiproxy_libc test_pw_launcher_render test_pw_pad test_pw_game_menu test_pw_input_switch test_pw_input_map test_pw_invite_prompt test_pw_helper_notify test_pw_helper_channel test_pw_osk test_pw_osk_ps5 test_pw_psml_ps5 \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+ 	test_pw_x86_engine test_pw_x86_chaining test_pw_x86_residency test_pw_x86_global_residency test_pw_x86_reencode test_pw_x86_smc test_pw_x86_fault_markers test_pw_x86_lazyflags \
+ 	test_pw_guest_call test_pw_x87 test_pw_x87_native test_pw_audio_ps5 test_pw_audio_in_ps5 test_pw_audio_mix test_pw_audio_route test_pw_audio_capture test_pw_audio_endpoints test_pw_agc_submit_lifecycle \
+diff --git a/PUBLICATION_ALLOWLIST.txt b/PUBLICATION_ALLOWLIST.txt
+index 3c52d1f..d173b67 100644
+--- a/PUBLICATION_ALLOWLIST.txt
++++ b/PUBLICATION_ALLOWLIST.txt
+@@ -341,8 +341,11 @@ native/pw_hid_ps5.h
+ tests/test_pw_hid_ps5.c
+ native/pw_osk_ps5.c
+ native/pw_osk_ps5.h
++native/pw_psml_ps5.c
++native/pw_psml_ps5.h
+ tests/test_pw_osk.c
+ tests/test_pw_osk_ps5.c
++tests/test_pw_psml_ps5.c
+ native/pw_data_mount.h
+ tests/test_pw_data_mount.c
+ tests/test_pw_data_mount_native.c
+diff --git a/native/pw_psml_ps5.c b/native/pw_psml_ps5.c
+new file mode 100644
+index 0000000..0859bc5
+--- /dev/null
++++ b/native/pw_psml_ps5.c
+@@ -0,0 +1,61 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#include "pw_psml_ps5.h"
++#include <stdint.h>
++#include <string.h>
++
++int pw_psml_param_wants(const char *text, size_t length)
++{
++    static const char key[] = "\"mfsrVersion\"";
++    const size_t size = sizeof(key) - 1;
++
++    for (size_t i = 0; i + size <= length; i++) {
++        size_t at = i + size;
++        if (memcmp(text + i, key, size)) continue;
++        while (at < length && (text[at] == ' ' || text[at] == '\t' || text[at] == '\r' || text[at] == '\n')) at++;
++        if (at < length && text[at] == ':') return 1;
++    }
++    return 0;
++}
++
++#ifndef PW_PSML_PS5_HOST_TEST
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <unistd.h>
++
++#define PW_PSML_MODULE 0x0137u
++
++int sceSysmoduleLoadModule(uint16_t id);
++int sceSysmoduleGetModuleHandleInternal(uint32_t id, int32_t *handle);
++
++void pw_psml_ps5_preload(const char *param_path, void (*log)(const char *line))
++{
++    static char text[64 * 1024];
++    char line[128];
++    size_t length = 0;
++    int32_t handle = -1;
++    int status;
++    const int fd = open(param_path, O_RDONLY);
++
++    if (fd < 0) {
++        snprintf(line, sizeof(line), "param.json not read: errno=%d", errno);
++        if (log) log(line);
++        return;
++    }
++    while (length < sizeof(text)) {
++        const ssize_t got = read(fd, text + length, sizeof(text) - length);
++        if (got <= 0) break;
++        length += (size_t)got;
++    }
++    close(fd);
++    if (!pw_psml_param_wants(text, length)) return;
++    status = sceSysmoduleLoadModule(PW_PSML_MODULE);
++    if (sceSysmoduleGetModuleHandleInternal(PW_PSML_MODULE, &handle) != 0 || handle < 0) {
++        handle = -1;
++        if (sceSysmoduleGetModuleHandleInternal(0x80000000u | PW_PSML_MODULE, &handle) != 0) handle = -1;
++    }
++    snprintf(line, sizeof(line), "preload libScePsml id=%#x status=%#x handle=%d", (unsigned)PW_PSML_MODULE,
++             (unsigned)status, (int)handle);
++    if (log) log(line);
++}
++#endif
+diff --git a/native/pw_psml_ps5.h b/native/pw_psml_ps5.h
+new file mode 100644
+index 0000000..2e58aa6
+--- /dev/null
++++ b/native/pw_psml_ps5.h
+@@ -0,0 +1,24 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PSSR's system library (libScePsml, PlayStation 5 Pro) for the graphics
++ * driver.
++ *
++ * libvulkan.prx upscales with it for a game (PS5_Mesa's radv_ps5_pssr.h), but
++ * the system refuses to load a system module once the title has its /data
++ * grant (0x80020063, as with libSceUsbd in pw_hid_ps5.c), and the driver
++ * starts after it. So the title loads the module before the grant, and the
++ * driver finds it by its id.
++ *
++ * The library answers only a title that runs in PS5 Pro mode, which the
++ * launcher asks for in sce_sys/param.json (attribute3 bit 22, with
++ * "psml": {"mfsrVersion": ...}). Any other title does not load it. */
++#ifndef PW_PSML_PS5_H
++#define PW_PSML_PS5_H
++#include <stddef.h>
++
++/* 1 if a param.json asks for PSSR: it names "mfsrVersion" as a key. */
++int pw_psml_param_wants(const char *text, size_t length);
++
++/* Loads libScePsml if the title's own param.json asks for it, and logs how it
++ * went. Before the /data grant. */
++void pw_psml_ps5_preload(const char *param_path, void (*log)(const char *line));
++#endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index cbf29ef..8d79e29 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -55,6 +55,7 @@
+ #include "pw_pad_ps5.h"
+ #include "pw_hid_ps5.h"
+ #include "pw_osk_ps5.h"
++#include "pw_psml_ps5.h"
+ #include "pw_videoout_ps5.h"
+ #include "pw_wine_library.h"
+ #include "pw_rumble.h"
+@@ -1785,6 +1786,11 @@ static void hid_log(const char *line)
+     PS5LOG_LOG("PW_WINE64 hid %s", line);
+ }
+ 
++static void psml_log(const char *line)
++{
++    PS5LOG_LOG("PW_WINE64 pssr %s", line);
++}
++
+ /* The console's on-screen keyboard's. */
+ static void osk_log(const char *line)
+ {
+@@ -2284,6 +2290,7 @@ int main(int argc, char **argv)
+         return 1;
+     }
+     pw_hid_ps5_preload(hid_log);   /* before the /data grant changes the title's credentials */
++    pw_psml_ps5_preload("/app0/sce_sys/param.json", psml_log);   /* PSSR, for a title in PS5 Pro mode */
+     pw_osk_ps5_preload(osk_log);   /* the dialog's module is a system module too */
+     {
+         /* The grant shows the sandboxes and hides /app0: see pw_title_sandbox.h. */
+diff --git a/tests/test_pw_psml_ps5.c b/tests/test_pw_psml_ps5.c
+new file mode 100644
+index 0000000..e2154ab
+--- /dev/null
++++ b/tests/test_pw_psml_ps5.c
+@@ -0,0 +1,24 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#include "../native/pw_psml_ps5.h"
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++
++static int wants(const char *text) { return pw_psml_param_wants(text, strlen(text)); }
++
++int main(void)
++{
++    const char *cut = "{\"psml\":{\"mfsrVersion\":\"11.00\"}}";
++
++    assert(wants("{\n  \"psml\": {\n    \"mfsrVersion\": \"11.00\"\n  }\n}\n"));
++    assert(wants("{\"psml\":{\"mfsrVersion\" \n:\"11.00\"}}"));
++    assert(!wants("{\"attribute3\": 4194368}"));
++    /* A title's name is not a key. */
++    assert(!wants("{\"titleName\": \"mfsrVersion\"}"));
++    assert(!wants(""));
++    /* Never past the bytes that were read. */
++    for (size_t i = 0; i <= strlen(cut); i++)
++        assert(pw_psml_param_wants(cut, i) == (i >= strlen("{\"psml\":{\"mfsrVersion\":")));
++    puts("pw_psml_ps5: ok");
++    return 0;
++}
+diff --git a/tools/build_native.sh b/tools/build_native.sh
+index a6b5dcb..7f059be 100755
+--- a/tools/build_native.sh
++++ b/tools/build_native.sh
+@@ -275,7 +275,7 @@ sources=(
+     native/wine64_main.c native/pw_diagnostics.c native/pw_audio_ps5.c native/pw_audio_in_ps5.c native/pw_pad_ps5.c native/pw_rumble.c native/pw_agc_ps5.c
+     native/pw_agc_submit_lifecycle.c native/pw_videoout_ps5.c native/pw_data_mount.c
+     native/pw_lapy_elevation.c native/pw_file_limits.c native/pw_helper_ps5.c
+-    native/pw_wine_display.c native/pw_wine_library.c native/pw_hid_ps5.c native/pw_osk_ps5.c
++    native/pw_wine_display.c native/pw_wine_library.c native/pw_hid_ps5.c native/pw_osk_ps5.c native/pw_psml_ps5.c
+     native/pw_wine_prefix.c
+     src/pw_result.c src/pw_wine_start.c src/pw_wine_launch.c src/pw_game_profile.c src/pw_steam_view.c src/pw_prefix_temp.c
+     src/pw_title_launch.c src/pw_title_id.c src/pw_title_sandbox.c src/pw_title_runtime.c src/pw_title_session.c
+diff --git a/wine/ps5/pw_vulkan_radv.c b/wine/ps5/pw_vulkan_radv.c
+index f803e13..b5fc822 100644
+--- a/wine/ps5/pw_vulkan_radv.c
++++ b/wine/ps5/pw_vulkan_radv.c
+@@ -47,8 +47,15 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance instan
+     return pw_vk_radv_profile_resolve(name, pw_framegen_resolve(instance, name, vk_icdGetInstanceProcAddr(instance, name)));
+ }
+ 
++/* PSSR for a program in Wine (PS5_Mesa's radv_ps5_pssr.h): it comes as the
++ * marker of vkCmdSetCheckpointNV, which winevulkan passes on as it is. The
++ * driver does not list the extension; a marker that is not a PSSR call does
++ * nothing. */
++VKAPI_ATTR void VKAPI_CALL radv_ps5_CmdSetCheckpoint(VkCommandBuffer, const void *);
++
+ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(VkDevice device, const char *name)
+ {
++    if (name && !strcmp(name, "vkCmdSetCheckpointNV")) return (PFN_vkVoidFunction)radv_ps5_CmdSetCheckpoint;
+     return pw_vk_radv_profile_resolve(name, pw_framegen_resolve(VK_NULL_HANDLE, name,
+                                                                 vk_common_GetDeviceProcAddr(device, name)));
+ }
+-- 
+2.43.0
+

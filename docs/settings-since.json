@@ -37,6 +37,7 @@
     "frame_latency": "",
     "frame_limit": "",
     "framegen": "",
+    "fsr_upscaling": "0.15.0",
     "game_invites": "",
     "graphics": "",
     "invert_stick": "",

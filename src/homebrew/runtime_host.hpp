@@ -1463,10 +1463,10 @@ class RuntimeHost {
   // The title's written parameters declare VRR support exactly when the kit can (an unreadable layout counts as current).
   bool TitleVariableRefreshCurrent(const Composition& composition, const runtime::RuntimeInstall& record) const;
   // The game's saved settings have its FSR answered with PSSR on the installed kit, which only a PS5 Pro title can.
-  bool WantsProMode(Composition& composition, const runtime::RuntimeInstall& record) const;
+  bool WantsProMode(Composition& composition, const runtime::RuntimeInstall& record);
   // The title is a PS5 Pro title exactly when its settings want one. Not so, Update registers it again: the console
   // keeps the parameters a title was registered with.
-  bool TitleProModeCurrent(Composition& composition, const runtime::RuntimeInstall& record) const;
+  bool TitleProModeCurrent(Composition& composition, const runtime::RuntimeInstall& record);
   // The game's own icon file name in its folder (homebrew/gog_icon.hpp), empty when it has none.
   std::string GameIconFile(const runtime::RuntimeInstall& record) const;
   // The title's icon was written for the game's icon file it now has (none counts for metadata written

@@ -56,8 +56,8 @@ int main() {
     CHECK(AddTitleProMode(&pro) && pro == added);
     CHECK(SetTitleVariableRefresh(&pro, false) && TitleAttribute3(pro) == 0x400040u && TitleHasProMode(pro));
   }
-  std::string last = "{\"titleId\":\"FAKE78010\",\"attribute3\":0}";
-  CHECK(AddTitleProMode(&last) && TitleHasProMode(last) && TitleAttribute3(last) == kTitleAttribute3ProMode);
+  std::string ends_with_it = "{\"titleId\":\"FAKE78010\",\"attribute3\":0}";
+  CHECK(AddTitleProMode(&ends_with_it) && TitleHasProMode(ends_with_it) && TitleAttribute3(ends_with_it) == kTitleAttribute3ProMode);
   CHECK(!TitleHasProMode("{\"attribute3\": 4194304}"));
   CHECK(!TitleHasProMode("{\"attribute3\": 64, \"psml\": {\"mfsrVersion\": \"11.00\"}}"));
   CHECK(!TitleHasProMode("{\"attribute3\": 4194304, \"psml\": {\"mfsrVersion\": \"10.00\"}}"));

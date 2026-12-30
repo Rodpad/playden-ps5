@@ -1,0 +1,1240 @@
+From 410200d00f13c68aa4ab8c7f66ea3458a9a2e408 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 12:20:39 +0000
+Subject: [PATCH] radv/ps5: PSSR from a command buffer
+
+---
+ src/amd/vulkan/meson.build                  |   3 +
+ src/amd/vulkan/radv_cmd_buffer.c            |  53 +-
+ src/amd/vulkan/radv_cmd_buffer.h            |   2 +
+ src/amd/vulkan/radv_ps5_pssr.c              | 148 ++++++
+ src/amd/vulkan/radv_ps5_pssr.h              |  96 ++++
+ src/amd/vulkan/radv_radeon_winsys.h         |   9 +
+ src/amd/vulkan/winsys/ps5/radv_ps5_cs.c     |  92 +++-
+ src/amd/vulkan/winsys/ps5/radv_ps5_psml.c   | 555 ++++++++++++++++++++
+ src/amd/vulkan/winsys/ps5/radv_ps5_psml.h   |  49 ++
+ src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h |  10 +-
+ 10 files changed, 994 insertions(+), 23 deletions(-)
+ create mode 100644 src/amd/vulkan/radv_ps5_pssr.c
+ create mode 100644 src/amd/vulkan/radv_ps5_pssr.h
+ create mode 100644 src/amd/vulkan/winsys/ps5/radv_ps5_psml.c
+ create mode 100644 src/amd/vulkan/winsys/ps5/radv_ps5_psml.h
+
+diff --git a/src/amd/vulkan/meson.build b/src/amd/vulkan/meson.build
+index 24e9b18..f6fa2b4 100644
+--- a/src/amd/vulkan/meson.build
++++ b/src/amd/vulkan/meson.build
+@@ -224,6 +224,8 @@ if with_radv_ps5
+     'winsys/ps5/radv_ps5_cs.c',
+     'winsys/ps5/radv_ps5_platform.c',
+     'winsys/ps5/radv_ps5_platform.h',
++    'winsys/ps5/radv_ps5_psml.c',
++    'winsys/ps5/radv_ps5_psml.h',
+     'winsys/ps5/radv_ps5_sync.c',
+     'winsys/ps5/radv_ps5_winsys.c',
+     'winsys/ps5/radv_ps5_winsys.h',
+@@ -291,6 +293,7 @@ if with_radv_ps5
+   radv_link_with += libpoly_nir
+   radv_flags += '-DRADV_GS_COMPUTE=1'
+   libradv_files += files('radv_gs_compute.c', 'radv_gs_compute.h', 'radv_gs_compute_abi.h')
++  libradv_files += files('radv_ps5_pssr.c', 'radv_ps5_pssr.h')
+ 
+   # RADV's own OpenCL helpers for them, NIR builder functions as poly's are.
+   # Without shader asserts: RADV gives these no printf buffer.
+diff --git a/src/amd/vulkan/radv_cmd_buffer.c b/src/amd/vulkan/radv_cmd_buffer.c
+index ba160f7..6473578 100644
+--- a/src/amd/vulkan/radv_cmd_buffer.c
++++ b/src/amd/vulkan/radv_cmd_buffer.c
+@@ -13953,18 +13953,13 @@ radv_cmd_stream_can_split(const struct radv_cmd_state *state)
+ }
+ 
+ static void
+-radv_split_cmd_stream(struct radv_cmd_buffer *cmd_buffer, bool wait)
++radv_restart_cmd_stream(struct radv_cmd_buffer *cmd_buffer)
+ {
+    struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
+    const struct radv_physical_device *pdev = radv_device_physical(device);
+    struct radv_cmd_state *state = &cmd_buffer->state;
+    struct radv_cmd_stream *cs = cmd_buffer->cs;
+ 
+-   if (wait)
+-      device->ws->cs_dgc_wait(cs->b);
+-   else
+-      device->ws->cs_split(cs->b);
+-
+    /* What the hardware holds is what a command buffer begins with. */
+    ac_init_tracked_regs(&cs->tracked_regs, &pdev->info, false);
+    state->emitted_vs_prolog = NULL;
+@@ -14009,6 +14004,52 @@ radv_split_cmd_stream(struct radv_cmd_buffer *cmd_buffer, bool wait)
+       radv_emit_rendering_area(cmd_buffer);
+ }
+ 
++static void
++radv_split_cmd_stream(struct radv_cmd_buffer *cmd_buffer, bool wait)
++{
++   struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
++
++   if (wait)
++      device->ws->cs_dgc_wait(cmd_buffer->cs->b);
++   else
++      device->ws->cs_split(cmd_buffer->cs->b);
++   radv_restart_cmd_stream(cmd_buffer);
++}
++
++/* Words another library wrote (cs_submit_in_place), here in the command
++ * buffer: they run after everything recorded before them, and everything
++ * recorded after sees what they wrote. Outside a render pass, on the graphics
++ * queue. */
++bool
++radv_can_submit_words(const struct radv_cmd_buffer *cmd_buffer)
++{
++   const struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
++   return device->ws->cs_submit_in_place && cmd_buffer->qf == RADV_QUEUE_GENERAL && !cmd_buffer->state.render.active &&
++          radv_cmd_stream_can_split(&cmd_buffer->state);
++}
++
++void
++radv_submit_words(struct radv_cmd_buffer *cmd_buffer, uint32_t *words, uint32_t cdw)
++{
++   struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
++
++   assert(radv_can_submit_words(cmd_buffer));
++   radeon_check_space(device->ws, cmd_buffer->cs->b, 256);
++   cmd_buffer->state.flush_bits |=
++      RADV_CMD_FLAG_FLUSH_AND_INV_CB | RADV_CMD_FLAG_FLUSH_AND_INV_CB_META | RADV_CMD_FLAG_FLUSH_AND_INV_DB |
++      RADV_CMD_FLAG_FLUSH_AND_INV_DB_META | RADV_CMD_FLAG_PS_PARTIAL_FLUSH | RADV_CMD_FLAG_CS_PARTIAL_FLUSH |
++      RADV_CMD_FLAG_INV_ICACHE | RADV_CMD_FLAG_INV_SCACHE | RADV_CMD_FLAG_INV_VCACHE | RADV_CMD_FLAG_INV_L2;
++   radv_emit_cache_flush(cmd_buffer);
++
++   device->ws->cs_submit_in_place(cmd_buffer->cs->b, words, cdw);
++   radv_restart_cmd_stream(cmd_buffer);
++
++   radeon_check_space(device->ws, cmd_buffer->cs->b, 256);
++   cmd_buffer->state.flush_bits |= RADV_CMD_FLAG_CS_PARTIAL_FLUSH | RADV_CMD_FLAG_INV_ICACHE |
++                                   RADV_CMD_FLAG_INV_SCACHE | RADV_CMD_FLAG_INV_VCACHE | RADV_CMD_FLAG_INV_L2;
++   radv_emit_cache_flush(cmd_buffer);
++}
++
+ void
+ radv_split_cmd_stream_if_due(struct radv_cmd_buffer *cmd_buffer)
+ {
+diff --git a/src/amd/vulkan/radv_cmd_buffer.h b/src/amd/vulkan/radv_cmd_buffer.h
+index f4696c6..3a10eb4 100644
+--- a/src/amd/vulkan/radv_cmd_buffer.h
++++ b/src/amd/vulkan/radv_cmd_buffer.h
+@@ -859,6 +859,8 @@ uint32_t radv_init_dcc(struct radv_cmd_buffer *cmd_buffer, struct radv_image *im
+ void radv_emit_cache_flush(struct radv_cmd_buffer *cmd_buffer);
+ 
+ void radv_split_cmd_stream_if_due(struct radv_cmd_buffer *cmd_buffer);
++bool radv_can_submit_words(const struct radv_cmd_buffer *cmd_buffer);
++void radv_submit_words(struct radv_cmd_buffer *cmd_buffer, uint32_t *words, uint32_t cdw);
+ 
+ bool radv_dgc_wait_if_due(struct radv_cmd_buffer *cmd_buffer);
+ 
+diff --git a/src/amd/vulkan/radv_ps5_pssr.c b/src/amd/vulkan/radv_ps5_pssr.c
+new file mode 100644
+index 0000000..8d93acf
+--- /dev/null
++++ b/src/amd/vulkan/radv_ps5_pssr.c
+@@ -0,0 +1,148 @@
++/*
++ * Copyright © 2026 Playden contributors
++ *
++ * SPDX-License-Identifier: MIT
++ */
++
++#include "radv_ps5_pssr.h"
++
++#include <math.h>
++#include <stdio.h>
++
++#include "radv_cmd_buffer.h"
++#include "radv_device.h"
++#include "radv_entrypoints.h"
++#include "radv_image.h"
++#include "radv_image_view.h"
++#include "winsys/ps5/radv_ps5_psml.h"
++
++/* vkCmdSetCheckpointNV, as the entry point for PSSR (radv_ps5_pssr.h). RADV
++ * does not list it: whoever links the driver hands it to the program. */
++PUBLIC VKAPI_ATTR void VKAPI_CALL radv_ps5_CmdSetCheckpoint(VkCommandBuffer commandBuffer, const void *pCheckpointMarker);
++
++/* The descriptor of an image as the console's library takes it: a 2D image of
++ * one level and one layer. */
++static bool
++radv_ps5_pssr_descriptor(struct radv_device *device, const struct radv_ps5_pssr_image *in, bool written,
++                         uint32_t min_width, uint32_t min_height, uint32_t out[8])
++{
++   VK_FROM_HANDLE(radv_image, image, (VkImage)in->image);
++   if (!image || !in->format || !in->aspect || image->vk.image_type != VK_IMAGE_TYPE_2D || image->vk.samples != 1 ||
++       image->vk.extent.width < min_width || image->vk.extent.height < min_height || !image->bindings[0].addr)
++      return false;
++   if (written && !(image->vk.usage & VK_IMAGE_USAGE_STORAGE_BIT))
++      return false;
++
++   const VkImageViewUsageCreateInfo usage = {
++      .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
++      .usage = written ? VK_IMAGE_USAGE_STORAGE_BIT : VK_IMAGE_USAGE_SAMPLED_BIT,
++   };
++   struct radv_image_view view;
++   radv_image_view_init(&view, device,
++                        &(VkImageViewCreateInfo){
++                           .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
++                           .pNext = &usage,
++                           .flags = VK_IMAGE_VIEW_CREATE_DRIVER_INTERNAL_BIT_MESA,
++                           .image = (VkImage)in->image,
++                           .viewType = VK_IMAGE_VIEW_TYPE_2D,
++                           .format = in->format,
++                           .subresourceRange = {.aspectMask = in->aspect, .levelCount = 1, .layerCount = 1},
++                        },
++                        NULL);
++   memcpy(out, written ? view.storage_descriptor.plane_descriptors[0] : view.descriptor.plane_descriptors[0],
++          8 * sizeof(uint32_t));
++   radv_image_view_finish(&view);
++   return true;
++}
++
++static int
++radv_ps5_pssr_dispatch(struct radv_cmd_buffer *cmd_buffer, const struct radv_ps5_pssr_call *call)
++{
++   struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
++   struct radv_ps5_psml_context *const context = (struct radv_ps5_psml_context *)(uintptr_t)call->context;
++
++   if (!radv_can_submit_words(cmd_buffer))
++      return RADV_PS5_PSSR_CANNOT_RECORD;
++   if (!call->render_width || !call->render_height || !(call->pre_exposure > 0.0f) || !isfinite(call->pre_exposure))
++      return RADV_PS5_PSSR_BAD_CALL;
++
++   uint32_t output[8], color[8], motion[8], depth[8], exposure[8];
++   if (!radv_ps5_pssr_descriptor(device, &call->output, true, call->output_width, call->output_height, output) ||
++       !radv_ps5_pssr_descriptor(device, &call->color, false, call->render_width, call->render_height, color) ||
++       !radv_ps5_pssr_descriptor(device, &call->motion, false, call->render_width, call->render_height, motion) ||
++       !radv_ps5_pssr_descriptor(device, &call->depth, false, call->render_width, call->render_height, depth) ||
++       (call->exposure.image && !radv_ps5_pssr_descriptor(device, &call->exposure, false, 1, 1, exposure)))
++      return RADV_PS5_PSSR_BAD_IMAGE;
++
++   uint32_t words = 0;
++   int status = radv_ps5_psml_dispatch_words(context, &words);
++   if (status != 0)
++      return status;
++
++   /* The words stay in the command buffer's own memory, which the GPU reads
++    * at the CPU's address, until the command buffer is recorded again. */
++   unsigned offset = 0;
++   void *at = NULL;
++   if (!radv_cmd_buffer_upload_alloc_aligned(cmd_buffer, words * 4, 256, &offset, &at))
++      return RADV_PS5_PSSR_NO_MEMORY;
++   const struct radv_ps5_psml_dispatch dispatch = {
++      .output = output,
++      .color = color,
++      .motion = motion,
++      .depth = depth,
++      .exposure = call->exposure.image ? exposure : NULL,
++      .render_width = call->render_width,
++      .render_height = call->render_height,
++      .jitter = {call->jitter[0], call->jitter[1]},
++      .motion_scale = {call->motion_scale[0], call->motion_scale[1]},
++      .motion_offset = {call->motion_offset[0], call->motion_offset[1]},
++      .pre_exposure = call->pre_exposure,
++      .reverse_depth = call->flags & RADV_PS5_PSSR_REVERSE_DEPTH,
++      .auto_exposure = (call->flags & RADV_PS5_PSSR_AUTO_EXPOSURE) || !call->exposure.image,
++      .reset = call->flags & RADV_PS5_PSSR_RESET,
++   };
++   status = radv_ps5_psml_write_dispatch(context, &dispatch, at, words);
++   if (status != 0)
++      return status;
++   radv_submit_words(cmd_buffer, at, words);
++   return RADV_PS5_PSSR_OK;
++}
++
++VKAPI_ATTR void VKAPI_CALL
++radv_ps5_CmdSetCheckpoint(VkCommandBuffer commandBuffer, const void *pCheckpointMarker)
++{
++   VK_FROM_HANDLE(radv_cmd_buffer, cmd_buffer, commandBuffer);
++   struct radv_ps5_pssr_call *const call = (struct radv_ps5_pssr_call *)pCheckpointMarker;
++
++   if (!call || ((uintptr_t)call & 7) || call->magic != RADV_PS5_PSSR_MAGIC)
++      return;
++   if (call->version != RADV_PS5_PSSR_VERSION || call->size != sizeof(*call)) {
++      call->result = RADV_PS5_PSSR_BAD_CALL;
++      return;
++   }
++   switch (call->op) {
++   case RADV_PS5_PSSR_OP_QUERY:
++      call->result = radv_ps5_psml_open();
++      break;
++   case RADV_PS5_PSSR_OP_CREATE: {
++      struct radv_ps5_psml_context *context = NULL;
++      call->result = radv_ps5_psml_create(call->output_width, call->output_height, &context);
++      call->context = (uintptr_t)context;
++      break;
++   }
++   case RADV_PS5_PSSR_OP_DESTROY: {
++      struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
++      device->vk.dispatch_table.DeviceWaitIdle(radv_device_to_handle(device));
++      call->result = radv_ps5_psml_destroy((struct radv_ps5_psml_context *)(uintptr_t)call->context)
++                        ? RADV_PS5_PSSR_OK
++                        : RADV_PS5_PSSR_BAD_CALL;
++      break;
++   }
++   case RADV_PS5_PSSR_OP_DISPATCH:
++      call->result = radv_ps5_pssr_dispatch(cmd_buffer, call);
++      break;
++   default:
++      call->result = RADV_PS5_PSSR_BAD_CALL;
++      break;
++   }
++}
+diff --git a/src/amd/vulkan/radv_ps5_pssr.h b/src/amd/vulkan/radv_ps5_pssr.h
+new file mode 100644
+index 0000000..a29ab62
+--- /dev/null
++++ b/src/amd/vulkan/radv_ps5_pssr.h
+@@ -0,0 +1,96 @@
++/*
++ * Copyright © 2026 Playden contributors
++ *
++ * SPDX-License-Identifier: MIT
++ */
++
++#ifndef RADV_PS5_PSSR_H
++#define RADV_PS5_PSSR_H
++
++#include <stdint.h>
++
++/* PSSR for a Windows game: the call a program inside Wine makes to have the
++ * console's upscaler (libScePsml's MFSR2, PlayStation 5 Pro only) run in the
++ * middle of a command buffer it is recording.
++ *
++ * It travels as the marker of vkCmdSetCheckpointNV, which Wine hands to the
++ * driver as it is, so nothing in Wine changes. The driver does not advertise
++ * VK_NV_device_diagnostic_checkpoints; the entry point exists for this alone,
++ * and a marker without the magic is ignored. The call is carried out before
++ * the entry point returns: result is 0, one of the values below, or the
++ * system library's own error (0x8a8a....), and unless it is 0 nothing was
++ * recorded. This header is also compiled for Windows: fixed layout, no
++ * Vulkan types. */
++#define RADV_PS5_PSSR_MAGIC   0x5253535059414c50ull /* "PLAYPSSR" */
++#define RADV_PS5_PSSR_VERSION 1u
++
++enum radv_ps5_pssr_op {
++   /* Whether PSSR can run here: loads and starts the system library. */
++   RADV_PS5_PSSR_OP_QUERY = 0,
++   /* A context for one output size (output_width, output_height); sets context. */
++   RADV_PS5_PSSR_OP_CREATE = 1,
++   /* Gives a context back, once the GPU has finished everything submitted. */
++   RADV_PS5_PSSR_OP_DESTROY = 2,
++   /* Records the upscale. */
++   RADV_PS5_PSSR_OP_DISPATCH = 3,
++};
++
++enum radv_ps5_pssr_result {
++   RADV_PS5_PSSR_OK = 0,
++   /* The marker reached a driver that did not carry it out. */
++   RADV_PS5_PSSR_NOT_HANDLED = -1,
++   RADV_PS5_PSSR_BAD_CALL = -2,
++   /* The system library is not there, or lacks a function. */
++   RADV_PS5_PSSR_NO_LIBRARY = -3,
++   RADV_PS5_PSSR_NO_MEMORY = -4,
++   /* The command buffer cannot be cut here: wrong queue, inside a render
++    * pass, or a query or conditional rendering is open. */
++   RADV_PS5_PSSR_CANNOT_RECORD = -5,
++   RADV_PS5_PSSR_BAD_IMAGE = -6,
++};
++
++enum radv_ps5_pssr_flags {
++   RADV_PS5_PSSR_REVERSE_DEPTH = 1u << 0,
++   RADV_PS5_PSSR_AUTO_EXPOSURE = 1u << 1,
++   RADV_PS5_PSSR_RESET = 1u << 2,
++};
++
++/* An image: the VkImage, the VkFormat and VkImageAspectFlags to read or write
++ * it with. Level 0, layer 0; in a layout shaders read (inputs) or write (the
++ * output) it in, with everything written to it before visible to compute. */
++struct radv_ps5_pssr_image {
++   uint64_t image;
++   uint32_t format;
++   uint32_t aspect;
++};
++
++struct radv_ps5_pssr_call {
++   uint64_t magic;
++   uint32_t version;
++   uint32_t size;
++   uint32_t op;
++   int32_t result;
++   uint64_t context;
++   uint32_t output_width, output_height;
++   struct radv_ps5_pssr_image output;
++   struct radv_ps5_pssr_image color;
++   struct radv_ps5_pssr_image motion;
++   struct radv_ps5_pssr_image depth;
++   /* A 1x1 image, or image 0 for none (then with AUTO_EXPOSURE). */
++   struct radv_ps5_pssr_image exposure;
++   uint32_t render_width, render_height;
++   /* In rendered pixels, as FSR takes them. */
++   float jitter[2];
++   float motion_scale[2];
++   float motion_offset[2];
++   float pre_exposure;
++   uint32_t flags;
++};
++
++#if defined(__cplusplus)
++static_assert(sizeof(struct radv_ps5_pssr_call) == 160, "one layout on both sides of Wine");
++#else
++_Static_assert(sizeof(struct radv_ps5_pssr_call) == 160, "one layout on both sides of Wine");
++#endif
++
++#endif /* RADV_PS5_PSSR_H */
+diff --git a/src/amd/vulkan/radv_radeon_winsys.h b/src/amd/vulkan/radv_radeon_winsys.h
+index 89e1420..d882bf4 100644
+--- a/src/amd/vulkan/radv_radeon_winsys.h
++++ b/src/amd/vulkan/radv_radeon_winsys.h
+@@ -322,6 +322,15 @@ struct radeon_winsys {
+     * the CPU there and its words go into the submission in its place. */
+    void (*cs_dgc_wait)(struct ac_cmdbuf *cs);
+ 
++   /* Only for a winsys whose submissions each start from reset GPU state;
++    * NULL otherwise. The cdw words at words, in memory the GPU reads at the
++    * same address and that stays as it is until the submission has run, go to
++    * the GPU as a submission of their own, where they are: words another
++    * library wrote (the PS5's PSSR), which set all the state they need and may
++    * point into themselves. The stream continues after them as at a split
++    * (cs_split). */
++   void (*cs_submit_in_place)(struct ac_cmdbuf *cs, uint32_t *words, uint32_t cdw);
++
+    /* Only for a winsys whose system software owns the tessellation factor
+     * ring's registers (the PS5's); NULL otherwise. The ring a context's
+     * submissions use from now on, set before each submission that has one. */
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c b/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
+index e0be566..0c5b298 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
+@@ -347,6 +347,24 @@ radv_ps5_cs_chain_dgc_ib(struct ac_cmdbuf *base, uint64_t va, uint32_t cdw, uint
+    radv_ps5_cs_add_mark(cs, (struct radv_ps5_cs_mark){.pos = radv_ps5_cs_words(cs), .dgc_dw = cdw, .dgc_va = va});
+ }
+ 
++/* Words that are a submission of their own, where they are: the stream is cut
++ * on both sides of them. */
++static void
++radv_ps5_cs_submit_in_place(struct ac_cmdbuf *base, uint32_t *words, uint32_t cdw)
++{
++   struct radv_ps5_cs *const cs = radv_ps5_cs(base);
++   if (cs->status != VK_SUCCESS || !cdw)
++      return;
++   if (cs->ip_type != AMD_IP_GFX || cdw > RADV_PS5_SUBMIT_MAX_DW) {
++      cs->status = VK_ERROR_FEATURE_NOT_PRESENT;
++      return;
++   }
++   if (!radv_ps5_cs_add_mark(
++          cs, (struct radv_ps5_cs_mark){.pos = radv_ps5_cs_words(cs), .in_place = words, .in_place_dw = cdw}))
++      return;
++   cs->split_at = radv_ps5_cs_words(cs);
++}
++
+ static void
+ radv_ps5_cs_dump(struct ac_cmdbuf *cs, FILE *file, const int *trace_ids, int trace_id_count,
+                  enum radv_cs_dump_type type)
+@@ -513,11 +531,21 @@ struct radv_ps5_unit {
+    uint32_t words;
+    /* The unit starts an AGC submission after the first. */
+    bool starts_part;
++   /* The unit is an AGC submission by itself, outside the ring: its one
++    * piece's words where they are, without the preambles. */
++   bool in_place;
++};
++
++/* One AGC submission: words in the ring, or in place. */
++struct radv_ps5_part {
++   uint32_t *words;
++   uint32_t count;
+ };
+ 
+ /* One chunk's words as pieces, cut at the marks inside it or at its end: a
+  * wait becomes an empty piece that starts a submission and waits, a generated
+- * command buffer a piece of its own. */
++ * command buffer a piece of its own, and so do words submitted in place, after
++ * which the next piece starts a submission. */
+ static void
+ radv_ps5_chunk_pieces(const struct radv_ps5_cs_chunk *chunk, uint32_t start, const struct radv_ps5_cs_mark **mark,
+                       const struct radv_ps5_cs_mark *marks_end, struct util_dynarray *pieces)
+@@ -535,6 +563,17 @@ radv_ps5_chunk_pieces(const struct radv_ps5_cs_chunk *chunk, uint32_t start, con
+          starts = false;
+          done = at;
+       }
++      if ((*mark)->in_place_dw) {
++         util_dynarray_append(pieces, ((struct radv_ps5_cs_chunk){
++                                         .words = (*mark)->in_place,
++                                         .cdw = (*mark)->in_place_dw,
++                                         .starts_submission = true,
++                                         .in_place = true,
++                                      }));
++         starts = true;
++         ++*mark;
++         continue;
++      }
+       if ((*mark)->dgc_dw)
+          util_dynarray_append(pieces, ((struct radv_ps5_cs_chunk){
+                                          .starts_submission = starts,
+@@ -762,7 +801,8 @@ radv_ps5_piece_words(struct radv_ps5_cs_chunk *piece, uint32_t *at, bool trace,
+  * state they set, as each amdgpu submission does), the pieces, then the
+  * completion. The pieces are cut into units; units go into one AGC submission
+  * as long as they fit, and each further AGC submission starts with the
+- * preambles again. Called with the submit lock held. */
++ * preambles again. Words submitted in place are an AGC submission between
++ * those. Called with the submit lock held. */
+ static VkResult
+ radv_ps5_submit_segment(struct radv_ps5_queue *queue, const struct radv_winsys_submit_info *submit,
+                         struct radv_ps5_cs_chunk *pieces, unsigned first, unsigned end, bool trace, uint64_t *seq_out)
+@@ -776,7 +816,9 @@ radv_ps5_submit_segment(struct radv_ps5_queue *queue, const struct radv_winsys_s
+    for (unsigned p = first; p < end; p++) {
+       struct radv_ps5_cs_chunk *const piece = &pieces[p];
+       if (p == first || piece->starts_submission)
+-         util_dynarray_append(&units, ((struct radv_ps5_unit){.first_piece = p}));
++         util_dynarray_append(&units, ((struct radv_ps5_unit){.first_piece = p, .in_place = piece->in_place}));
++      if (piece->in_place)
++         continue;
+       util_dynarray_last_ptr(&units, struct radv_ps5_unit)->words +=
+          radv_ps5_piece_words(piece, NULL, trace, trace_address, seq, &crumbs);
+    }
+@@ -787,11 +829,20 @@ radv_ps5_submit_segment(struct radv_ps5_queue *queue, const struct radv_winsys_s
+    uint32_t count = preamble_words + RADV_PS5_COMPLETION_WORDS;
+    uint32_t fill = preamble_words;
+    bool too_large = false;
++   bool after_in_place = false;
+    for (unsigned u = 0; u < unit_count; u++) {
+       struct radv_ps5_unit *const unit = util_dynarray_element(&units, struct radv_ps5_unit, u);
++      if (unit->in_place) {
++         /* A piece follows it (radv_ps5_chunk_pieces), so the completion is
++          * never without the preambles. */
++         assert(u + 1 < unit_count);
++         after_in_place = true;
++         continue;
++      }
+       if (preamble_words + unit->words > room)
+          too_large = true;
+-      if (fill > preamble_words && fill + unit->words > room) {
++      if (after_in_place || (fill > preamble_words && fill + unit->words > room)) {
++         after_in_place = false;
+          unit->starts_part = true;
+          count += preamble_words;
+          fill = preamble_words;
+@@ -808,15 +859,25 @@ radv_ps5_submit_segment(struct radv_ps5_queue *queue, const struct radv_winsys_s
+       return VK_ERROR_DEVICE_LOST;
+    }
+ 
+-   struct util_dynarray starts;
+-   util_dynarray_init(&starts, NULL);
+-   util_dynarray_append(&starts, 0u);
++   struct util_dynarray parts;
++   util_dynarray_init(&parts, NULL);
++   uint32_t *part = words;
+    uint32_t *at = radv_ps5_copy_streams(words, submit->initial_preamble_cs, submit->initial_preamble_count);
+    crumbs = 0;
+    for (unsigned u = 0; u < unit_count; u++) {
+       const struct radv_ps5_unit *const unit = util_dynarray_element(&units, struct radv_ps5_unit, u);
++      if (unit->in_place) {
++         const struct radv_ps5_cs_chunk *const piece = &pieces[unit->first_piece];
++         if (at > part)
++            util_dynarray_append(&parts, ((struct radv_ps5_part){part, (uint32_t)(at - part)}));
++         util_dynarray_append(&parts, ((struct radv_ps5_part){piece->words, piece->cdw}));
++         part = at;
++         continue;
++      }
+       if (unit->starts_part) {
+-         util_dynarray_append(&starts, (uint32_t)(at - words));
++         if (at > part)
++            util_dynarray_append(&parts, ((struct radv_ps5_part){part, (uint32_t)(at - part)}));
++         part = at;
+          at = radv_ps5_copy_streams(at, submit->initial_preamble_cs, submit->initial_preamble_count);
+       }
+       const unsigned unit_end =
+@@ -827,27 +888,27 @@ radv_ps5_submit_segment(struct radv_ps5_queue *queue, const struct radv_winsys_s
+    radv_ps5_completion_words(at, (uint64_t)(uintptr_t)queue->marker, (uint32_t)seq);
+    at += RADV_PS5_COMPLETION_WORDS;
+    assert((uint32_t)(at - words) == count);
++   util_dynarray_append(&parts, ((struct radv_ps5_part){part, (uint32_t)(at - part)}));
+    util_dynarray_fini(&units);
+ 
+    p_atomic_set(&queue->submitted_seq, seq);
+    *seq_out = seq;
+    int submitted = 0;
+-   const unsigned parts = util_dynarray_num_elements(&starts, uint32_t);
++   const unsigned part_count = util_dynarray_num_elements(&parts, struct radv_ps5_part);
+    /* The claim is the newest record. */
+    struct radv_ps5_in_flight *const record =
+       &queue->in_flight[(queue->in_flight_first + queue->in_flight_count - 1) % RADV_PS5_MAX_IN_FLIGHT];
+    assert(record->seq == seq);
+-   record->parts = parts;
++   record->parts = part_count;
+    record->submitted_ns = os_time_get_nano();
+    p_atomic_set(&queue->agc_submit_ns, record->submitted_ns);
+    p_atomic_set(&queue->agc_submit_seq, seq);
+-   for (unsigned i = 0; i < parts && submitted == 0; i++) {
+-      const uint32_t start = *util_dynarray_element(&starts, uint32_t, i);
+-      const uint32_t stop = i + 1 < parts ? *util_dynarray_element(&starts, uint32_t, i + 1) : count;
+-      submitted = radv_ps5_submit(words + start, stop - start, queue->marker, (uint32_t)seq);
++   for (unsigned i = 0; i < part_count && submitted == 0; i++) {
++      const struct radv_ps5_part *const run = util_dynarray_element(&parts, struct radv_ps5_part, i);
++      submitted = radv_ps5_submit(run->words, run->count, queue->marker, (uint32_t)seq);
+    }
+    p_atomic_set(&queue->agc_submit_seq, 0);
+-   util_dynarray_fini(&starts);
++   util_dynarray_fini(&parts);
+    if (submitted != 0) {
+       fprintf(stderr, "radv/ps5: sceAgcDriverSubmitDcb failed: 0x%08x\n", (unsigned)submitted);
+       return VK_ERROR_DEVICE_LOST;
+@@ -972,4 +1033,5 @@ radv_ps5_cs_init_functions(struct radv_ps5_winsys *ws)
+    ws->base.cs_split_due = radv_ps5_cs_split_due;
+    ws->base.cs_split = radv_ps5_cs_split;
+    ws->base.cs_dgc_wait = radv_ps5_cs_dgc_wait;
++   ws->base.cs_submit_in_place = radv_ps5_cs_submit_in_place;
+ }
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_psml.c b/src/amd/vulkan/winsys/ps5/radv_ps5_psml.c
+new file mode 100644
+index 0000000..3dd133f
+--- /dev/null
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_psml.c
+@@ -0,0 +1,555 @@
++/*
++ * Copyright © 2026 Playden contributors
++ *
++ * SPDX-License-Identifier: MIT
++ */
++
++#include "radv_ps5_psml.h"
++
++#include <inttypes.h>
++#include <stddef.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "radv_ps5_pssr.h"
++#include "util/macros.h"
++#include "util/simple_mtx.h"
++
++#if defined(__PROSPERO__)
++#include <ps5platform/kernel.h>
++
++int sceSysmoduleLoadModule(uint16_t id);
++int sceSysmoduleGetModuleHandleInternal(uint32_t id, int32_t *handle);
++int sceKernelDlsym(int32_t handle, const char *symbol, void **address);
++#endif
++
++/* libScePsml's records and functions, as the public PS5 reimplementations
++ * read them from the library and from games (KytyPS5's libPsml.cpp, AnyPS5's
++ * libScePsml_debug). */
++struct psml_requirement {
++   uint64_t block_bytes;
++   uint64_t alignment;
++   uint64_t block_count;
++};
++
++/* Direct memory, by its offset: the library maps it itself. */
++struct psml_block {
++   uint64_t offset;
++   uint64_t bytes;
++};
++
++struct psml_shared_param {
++   uint32_t profile;
++   uint32_t flags;
++   const struct psml_block *blocks;
++   uint64_t block_count;
++   uint16_t max_width, max_height;
++   uint32_t reserved;
++};
++
++struct psml_context_param {
++   uint32_t profile;
++   uint32_t reserved;
++   const void *shared;
++   const struct psml_block *blocks;
++   uint64_t block_count;
++   const char *name;
++   uint16_t width, height;
++   uint32_t color_space;
++};
++
++struct psml_command_space {
++   uint32_t *words;
++   uint32_t count;
++};
++
++struct psml_dispatch_param {
++   const uint32_t *output;
++   const uint32_t *color;
++   const uint32_t *motion;
++   const uint32_t *depth;
++   const uint32_t *exposure;
++   const uint32_t *particle_mask;
++   float pre_exposure;
++   uint32_t x, y;
++   uint32_t width, height;
++   float jitter[2];
++   float motion_scale[2];
++   float motion_offset[2];
++   float depth_range[2];
++   uint8_t reset;
++   uint8_t reserved;
++   uint8_t encoding;
++   uint8_t particle_bits;
++   uint32_t flags;
++   /* Past what is known of the record: zero, should a later library read on. */
++   uint32_t unknown[16];
++};
++
++static_assert(offsetof(struct psml_shared_param, max_width) == 0x18, "libScePsml's layout");
++static_assert(offsetof(struct psml_context_param, width) == 0x28, "libScePsml's layout");
++static_assert(offsetof(struct psml_dispatch_param, x) == 0x34, "libScePsml's layout");
++static_assert(offsetof(struct psml_dispatch_param, flags) == 0x68, "libScePsml's layout");
++
++enum {
++   PSML_REVERSE_DEPTH = 1u << 0,
++   PSML_AUTO_EXPOSURE = 1u << 1,
++   PSML_MAX_CONTEXTS = 4,
++   PSML_MAX_BLOCKS = 1024,
++   PSML_MAX_WORDS = 0x4000,
++   PSML_ALREADY_INITIALIZED = (int)0x8a8a0002u,
++};
++
++struct psml_functions {
++   int (*Init)(void);
++   int (*GetSharedResourcesInitRequirement)(struct psml_requirement *, const struct psml_shared_param *);
++   int (*CreateSharedResources)(void **, const struct psml_shared_param *);
++   int (*GetContextInitRequirement)(struct psml_requirement *, const struct psml_context_param *);
++   int (*CreateContext)(void **, const struct psml_context_param *);
++   int (*ReleaseContext)(void *);
++   int (*GetDispatchPacketsSizeInDwords)(void *, uint32_t *);
++   int (*GetDispatchPackets)(void *, const struct psml_command_space *, const struct psml_dispatch_param *);
++};
++
++struct psml_memory {
++   struct psml_block *blocks;
++   uint64_t count;
++   /* The allocations behind the blocks: one, or one a block. */
++   int64_t whole;
++   uint64_t whole_bytes;
++};
++
++struct radv_ps5_psml_context {
++   void *handle;
++   struct psml_memory memory;
++};
++
++/* The library is one per process, and so is what it shares between contexts. */
++static struct {
++   simple_mtx_t lock;
++   bool opened;
++   int open_result;
++   struct psml_functions fn;
++   void *shared;
++   struct psml_memory shared_memory;
++   struct radv_ps5_psml_context contexts[PSML_MAX_CONTEXTS];
++} psml = {.lock = SIMPLE_MTX_INITIALIZER};
++
++/* ------------------------------------------------------------- the platform */
++
++#if defined(__PROSPERO__)
++
++#define PSML_SYSMODULE 0x0137u
++
++static int
++psml_load(struct psml_functions *fn)
++{
++   /* The title loads the module at its start (prospero-win's native start),
++    * since the system refuses it later; then this only finds it. */
++   const int loaded = sceSysmoduleLoadModule(PSML_SYSMODULE);
++   int32_t handle = -1;
++   int found = sceSysmoduleGetModuleHandleInternal(PSML_SYSMODULE, &handle);
++   if (found != 0 || handle < 0) {
++      handle = -1;
++      found = sceSysmoduleGetModuleHandleInternal(0x80000000u | PSML_SYSMODULE, &handle);
++   }
++   fprintf(stderr, "radv/ps5: pssr: libScePsml load=0x%08x find=0x%08x handle=%d\n", (unsigned)loaded, (unsigned)found,
++           (int)handle);
++   if (found != 0 || handle < 0)
++      return loaded != 0 ? loaded : RADV_PS5_PSSR_NO_LIBRARY;
++#define PSML_RESOLVE(name)                                                                                             \
++   do {                                                                                                                \
++      void *address = NULL;                                                                                            \
++      const int status = sceKernelDlsym(handle, "scePsmlMfsr2" #name, &address);                                       \
++      if (status != 0 || !address) {                                                                                   \
++         fprintf(stderr, "radv/ps5: pssr: libScePsml has no scePsmlMfsr2" #name ": 0x%08x\n", (unsigned)status);         \
++         return RADV_PS5_PSSR_NO_LIBRARY;                                                                              \
++      }                                                                                                                \
++      memcpy(&fn->name, &address, sizeof(address));                                                                    \
++   } while (0)
++   PSML_RESOLVE(Init);
++   PSML_RESOLVE(GetSharedResourcesInitRequirement);
++   PSML_RESOLVE(CreateSharedResources);
++   PSML_RESOLVE(GetContextInitRequirement);
++   PSML_RESOLVE(CreateContext);
++   PSML_RESOLVE(ReleaseContext);
++   PSML_RESOLVE(GetDispatchPacketsSizeInDwords);
++   PSML_RESOLVE(GetDispatchPackets);
++#undef PSML_RESOLVE
++   return 0;
++}
++
++static bool
++psml_direct_alloc(uint64_t bytes, uint64_t alignment, int64_t *offset)
++{
++   /* The kind of direct memory the driver uses for everything
++    * (RADV_PS5_DIRECT_TYPE); RADV_PS5_PSSR_MEMORY_TYPE asks for another. */
++   int type = PS5_KERNEL_DIRECT_TYPE_CPU;
++   const char *const asked = getenv("RADV_PS5_PSSR_MEMORY_TYPE");
++   if (asked && *asked)
++      type = atoi(asked);
++   *offset = -1;
++   return sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), bytes, alignment, type, offset) == 0;
++}
++
++static void
++psml_direct_free(int64_t offset, uint64_t bytes)
++{
++   sceKernelReleaseDirectMemory(offset, bytes);
++}
++
++#else
++
++/* The model: the library's checks, and a NOP that holds the dispatch's record
++ * and descriptors in place of its words. RADV_PS5_MODEL_PSSR=1 makes the PC a
++ * PS5 Pro. */
++struct psml_model_context {
++   bool used;
++   uint32_t width, height;
++};
++
++static struct psml_model_context psml_model_contexts[PSML_MAX_CONTEXTS];
++static uint32_t psml_model_blocks;
++
++static int
++psml_model_init(void)
++{
++   const char *const pro = getenv("RADV_PS5_MODEL_PSSR");
++   return pro && !strcmp(pro, "1") ? 0 : (int)0x8a8a0012u;
++}
++
++static int
++psml_model_shared_requirement(struct psml_requirement *out, const struct psml_shared_param *param)
++{
++   if (param->max_width < 960 || param->max_width > 7680 || param->max_height < 540 || param->max_height > 4320)
++      return (int)0x8a8a000du;
++   *out = (struct psml_requirement){0x200000, 0x200000, 123};
++   return 0;
++}
++
++static int
++psml_model_create_shared(void **out, const struct psml_shared_param *param)
++{
++   if (param->block_count != 123)
++      return (int)0x8a8a000du;
++   *out = &psml_model_blocks;
++   return 0;
++}
++
++static int
++psml_model_context_requirement(struct psml_requirement *out, const struct psml_context_param *param)
++{
++   if (!param->shared)
++      return (int)0x8a8a0014u;
++   const uint64_t bytes = UINT64_C(8) * ((param->width + 7u) & ~7u) * ((param->height + 7u) & ~7u) + 0x7f00;
++   *out = (struct psml_requirement){0x200000, 0x200000, DIV_ROUND_UP(bytes, 0x200000)};
++   return 0;
++}
++
++static int
++psml_model_create_context(void **out, const struct psml_context_param *param)
++{
++   struct psml_requirement need;
++   const int status = psml_model_context_requirement(&need, param);
++   if (status != 0)
++      return status;
++   if (param->block_count != need.block_count)
++      return (int)0x8a8a000du;
++   for (unsigned i = 0; i < PSML_MAX_CONTEXTS; i++) {
++      if (psml_model_contexts[i].used)
++         continue;
++      psml_model_contexts[i] = (struct psml_model_context){true, param->width, param->height};
++      *out = &psml_model_contexts[i];
++      return 0;
++   }
++   return (int)0x8a8a0015u;
++}
++
++static int
++psml_model_release_context(void *context)
++{
++   ((struct psml_model_context *)context)->used = false;
++   return 0;
++}
++
++static int
++psml_model_dispatch_size(void *context, uint32_t *words)
++{
++   (void)context;
++   *words = 0x800;
++   return 0;
++}
++
++static int
++psml_model_dispatch(void *handle, const struct psml_command_space *space, const struct psml_dispatch_param *param)
++{
++   const struct psml_model_context *const context = handle;
++   if (!param->width || !param->height || param->width > context->width || param->height > context->height)
++      return (int)0x8a8a000eu;
++   if (!param->output || !param->color)
++      return (int)0x8a8a000au;
++   if (!(param->pre_exposure > 0.0f))
++      return (int)0x8a8a000du;
++   memset(space->words, 0, space->count * sizeof(uint32_t));
++   space->words[0] = 3u << 30 | (space->count - 2) << 16 | 0x10u << 8;
++   space->words[1] = 0x52535350;
++   uint32_t *at = space->words + 2;
++   const size_t record = offsetof(struct psml_dispatch_param, unknown);
++   memcpy(at, param, record);
++   at += record / sizeof(uint32_t);
++   const uint32_t *const images[] = {param->output, param->color, param->motion, param->depth, param->exposure};
++   for (unsigned i = 0; i < ARRAY_SIZE(images); i++, at += 8) {
++      if (images[i])
++         memcpy(at, images[i], 8 * sizeof(uint32_t));
++   }
++   return 0;
++}
++
++static int
++psml_load(struct psml_functions *fn)
++{
++   *fn = (struct psml_functions){
++      .Init = psml_model_init,
++      .GetSharedResourcesInitRequirement = psml_model_shared_requirement,
++      .CreateSharedResources = psml_model_create_shared,
++      .GetContextInitRequirement = psml_model_context_requirement,
++      .CreateContext = psml_model_create_context,
++      .ReleaseContext = psml_model_release_context,
++      .GetDispatchPacketsSizeInDwords = psml_model_dispatch_size,
++      .GetDispatchPackets = psml_model_dispatch,
++   };
++   return 0;
++}
++
++static bool
++psml_direct_alloc(uint64_t bytes, uint64_t alignment, int64_t *offset)
++{
++   (void)alignment;
++   *offset = (int64_t)psml_model_blocks * 0x200000;
++   psml_model_blocks += (uint32_t)(bytes / 0x200000);
++   return true;
++}
++
++static void
++psml_direct_free(int64_t offset, uint64_t bytes)
++{
++   (void)offset;
++   (void)bytes;
++}
++
++#endif
++
++/* --------------------------------------------------------------- the memory */
++
++static void
++psml_memory_free(struct psml_memory *memory)
++{
++   if (memory->whole >= 0 && memory->whole_bytes) {
++      psml_direct_free(memory->whole, memory->whole_bytes);
++   } else {
++      for (uint64_t i = 0; i < memory->count; i++)
++         psml_direct_free((int64_t)memory->blocks[i].offset, memory->blocks[i].bytes);
++   }
++   free(memory->blocks);
++   *memory = (struct psml_memory){.whole = -1};
++}
++
++/* The blocks the library asked for: in one piece if there is one, or each
++ * where there is room. */
++static bool
++psml_memory_alloc(const struct psml_requirement *need, struct psml_memory *out)
++{
++   *out = (struct psml_memory){.whole = -1};
++   if (!need->block_count || need->block_count > PSML_MAX_BLOCKS || !need->block_bytes)
++      return false;
++   out->blocks = calloc(need->block_count, sizeof(*out->blocks));
++   if (!out->blocks)
++      return false;
++   int64_t offset = -1;
++   const uint64_t bytes = need->block_bytes * need->block_count;
++   if (psml_direct_alloc(bytes, need->alignment, &offset)) {
++      out->whole = offset;
++      out->whole_bytes = bytes;
++      for (; out->count < need->block_count; out->count++)
++         out->blocks[out->count] =
++            (struct psml_block){(uint64_t)offset + out->count * need->block_bytes, need->block_bytes};
++      return true;
++   }
++   for (; out->count < need->block_count; out->count++) {
++      if (!psml_direct_alloc(need->block_bytes, need->alignment, &offset)) {
++         psml_memory_free(out);
++         return false;
++      }
++      out->blocks[out->count] = (struct psml_block){(uint64_t)offset, need->block_bytes};
++   }
++   return true;
++}
++
++/* -------------------------------------------------------------- the library */
++
++static int
++psml_open_locked(void)
++{
++   if (psml.opened)
++      return psml.open_result;
++   psml.opened = true;
++   psml.open_result = psml_load(&psml.fn);
++   if (psml.open_result == 0) {
++      const int status = psml.fn.Init();
++      psml.open_result = status == PSML_ALREADY_INITIALIZED ? 0 : status;
++      fprintf(stderr, "radv/ps5: pssr: scePsmlMfsr2Init: 0x%08x%s\n", (unsigned)status,
++              status == (int)0x8a8a0012u ? " (the title does not run in PS5 Pro mode)" : "");
++   }
++   return psml.open_result;
++}
++
++int
++radv_ps5_psml_open(void)
++{
++   simple_mtx_lock(&psml.lock);
++   const int result = psml_open_locked();
++   simple_mtx_unlock(&psml.lock);
++   return result;
++}
++
++/* What every context shares, for outputs up to 4K, or 8K once one asks. Made
++ * with the first context and kept: the library allows one. */
++static int
++psml_share_locked(void)
++{
++   if (psml.shared)
++      return 0;
++   struct psml_shared_param param = {.max_width = 3840, .max_height = 2160};
++   struct psml_requirement need = {0};
++   int status = psml.fn.GetSharedResourcesInitRequirement(&need, &param);
++   if (status == 0 && !psml_memory_alloc(&need, &psml.shared_memory))
++      status = RADV_PS5_PSSR_NO_MEMORY;
++   if (status == 0) {
++      param.blocks = psml.shared_memory.blocks;
++      param.block_count = psml.shared_memory.count;
++      status = psml.fn.CreateSharedResources(&psml.shared, &param);
++      if (status != 0) {
++         psml.shared = NULL;
++         psml_memory_free(&psml.shared_memory);
++      }
++   }
++   fprintf(stderr, "radv/ps5: pssr: shared resources, %" PRIu64 " blocks of %" PRIu64 " bytes: 0x%08x\n",
++           need.block_count, need.block_bytes, (unsigned)status);
++   return status;
++}
++
++int
++radv_ps5_psml_create(uint32_t width, uint32_t height, struct radv_ps5_psml_context **out)
++{
++   *out = NULL;
++   if (!width || !height || width > 3840 || height > 2160)
++      return RADV_PS5_PSSR_BAD_CALL;
++   simple_mtx_lock(&psml.lock);
++   struct radv_ps5_psml_context *context = NULL;
++   for (unsigned i = 0; i < PSML_MAX_CONTEXTS && !context; i++) {
++      if (!psml.contexts[i].handle)
++         context = &psml.contexts[i];
++   }
++   int status = context ? psml_open_locked() : RADV_PS5_PSSR_NO_MEMORY;
++   if (status == 0)
++      status = psml_share_locked();
++   if (status == 0) {
++      struct psml_context_param param = {
++         .shared = psml.shared,
++         .name = "Playden",
++         .width = (uint16_t)width,
++         .height = (uint16_t)height,
++      };
++      struct psml_requirement need = {0};
++      status = psml.fn.GetContextInitRequirement(&need, &param);
++      if (status == 0 && !psml_memory_alloc(&need, &context->memory))
++         status = RADV_PS5_PSSR_NO_MEMORY;
++      if (status == 0) {
++         param.blocks = context->memory.blocks;
++         param.block_count = context->memory.count;
++         status = psml.fn.CreateContext(&context->handle, &param);
++         if (status != 0) {
++            context->handle = NULL;
++            psml_memory_free(&context->memory);
++         }
++      }
++      fprintf(stderr, "radv/ps5: pssr: context for %ux%u, %" PRIu64 " blocks: 0x%08x\n", width, height,
++              need.block_count, (unsigned)status);
++   }
++   if (status == 0)
++      *out = context;
++   simple_mtx_unlock(&psml.lock);
++   return status;
++}
++
++/* Under the lock: a pointer from outside is one of the live contexts. */
++static bool
++psml_live(const struct radv_ps5_psml_context *context)
++{
++   for (unsigned i = 0; i < PSML_MAX_CONTEXTS; i++) {
++      if (context == &psml.contexts[i])
++         return context->handle != NULL;
++   }
++   return false;
++}
++
++bool
++radv_ps5_psml_destroy(struct radv_ps5_psml_context *context)
++{
++   simple_mtx_lock(&psml.lock);
++   const bool live = psml_live(context);
++   if (live) {
++      const int status = psml.fn.ReleaseContext(context->handle);
++      context->handle = NULL;
++      /* Memory the library may still hold is not given away. */
++      if (status == 0)
++         psml_memory_free(&context->memory);
++      else
++         fprintf(stderr, "radv/ps5: pssr: scePsmlMfsr2ReleaseContext: 0x%08x\n", (unsigned)status);
++   }
++   simple_mtx_unlock(&psml.lock);
++   return live;
++}
++
++int
++radv_ps5_psml_dispatch_words(struct radv_ps5_psml_context *context, uint32_t *words)
++{
++   *words = 0;
++   simple_mtx_lock(&psml.lock);
++   int status = psml_live(context) ? 0 : RADV_PS5_PSSR_BAD_CALL;
++   if (status == 0)
++      status = psml.fn.GetDispatchPacketsSizeInDwords(context->handle, words);
++   if (status == 0 && (!*words || *words > PSML_MAX_WORDS))
++      status = RADV_PS5_PSSR_BAD_CALL;
++   simple_mtx_unlock(&psml.lock);
++   return status;
++}
++
++int
++radv_ps5_psml_write_dispatch(struct radv_ps5_psml_context *context, const struct radv_ps5_psml_dispatch *dispatch,
++                             uint32_t *at, uint32_t words)
++{
++   const struct psml_dispatch_param param = {
++      .output = dispatch->output,
++      .color = dispatch->color,
++      .motion = dispatch->motion,
++      .depth = dispatch->depth,
++      .exposure = dispatch->exposure,
++      .pre_exposure = dispatch->pre_exposure,
++      .width = dispatch->render_width,
++      .height = dispatch->render_height,
++      .jitter = {dispatch->jitter[0], dispatch->jitter[1]},
++      .motion_scale = {dispatch->motion_scale[0], dispatch->motion_scale[1]},
++      .motion_offset = {dispatch->motion_offset[0], dispatch->motion_offset[1]},
++      .depth_range = {0.0f, 1.0f},
++      .reset = dispatch->reset,
++      .flags = (dispatch->reverse_depth ? PSML_REVERSE_DEPTH : 0) | (dispatch->auto_exposure ? PSML_AUTO_EXPOSURE : 0),
++   };
++   const struct psml_command_space space = {.words = at, .count = words};
++   simple_mtx_lock(&psml.lock);
++   const int status = psml_live(context) ? psml.fn.GetDispatchPackets(context->handle, &space, &param)
++                                         : RADV_PS5_PSSR_BAD_CALL;
++   simple_mtx_unlock(&psml.lock);
++   return status;
++}
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_psml.h b/src/amd/vulkan/winsys/ps5/radv_ps5_psml.h
+new file mode 100644
+index 0000000..c9eee6b
+--- /dev/null
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_psml.h
+@@ -0,0 +1,49 @@
++/*
++ * Copyright © 2026 Playden contributors
++ *
++ * SPDX-License-Identifier: MIT
++ */
++
++#ifndef RADV_PS5_PSML_H
++#define RADV_PS5_PSML_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++/* The system's PSSR library, libScePsml (its MFSR2 functions). It writes the
++ * upscale as PM4 words, 2,048 of them, which read the images through the
++ * descriptors given. On the console it is the system's own module, loaded
++ * through sceSysmodule, and runs only in a title launched in PS5 Pro mode
++ * (param.json's attribute3 bit 22); the host build models it. Every function
++ * returns 0, one of enum radv_ps5_pssr_result, or the library's error. */
++
++struct radv_ps5_psml_context;
++
++/* What one upscale takes. Descriptors are 8-dword image descriptors. */
++struct radv_ps5_psml_dispatch {
++   const uint32_t *output;
++   const uint32_t *color;
++   const uint32_t *motion;
++   const uint32_t *depth;
++   const uint32_t *exposure;
++   uint32_t render_width, render_height;
++   float jitter[2];
++   float motion_scale[2];
++   float motion_offset[2];
++   float pre_exposure;
++   bool reverse_depth;
++   bool auto_exposure;
++   bool reset;
++};
++
++/* Loads and starts the library, once; the first call's answer is kept. */
++int radv_ps5_psml_open(void);
++int radv_ps5_psml_create(uint32_t width, uint32_t height, struct radv_ps5_psml_context **out);
++/* The GPU must have finished with it. False if it is not a live context. */
++bool radv_ps5_psml_destroy(struct radv_ps5_psml_context *context);
++/* The words one upscale needs, or an error. */
++int radv_ps5_psml_dispatch_words(struct radv_ps5_psml_context *context, uint32_t *words);
++int radv_ps5_psml_write_dispatch(struct radv_ps5_psml_context *context, const struct radv_ps5_psml_dispatch *dispatch,
++                                 uint32_t *at, uint32_t words);
++
++#endif /* RADV_PS5_PSML_H */
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h
+index e3063d7..d284a2f 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h
+@@ -160,15 +160,21 @@ struct radv_ps5_cs_chunk {
+    bool waits;
+    uint64_t dgc_va;
+    uint32_t dgc_dw;
++   /* As a piece only: words submitted where they are, on their own
++    * (cs_submit_in_place). */
++   bool in_place;
+ };
+ 
+ /* A place in a stream, in words from its start, where the submission waits
+- * for the GPU (cs_dgc_wait) or a generated command buffer runs
+- * (cs_chain_dgc_ib, dgc_dw words at dgc_va). */
++ * for the GPU (cs_dgc_wait), a generated command buffer runs
++ * (cs_chain_dgc_ib, dgc_dw words at dgc_va), or words are submitted in place
++ * (cs_submit_in_place, in_place_dw words at in_place). */
+ struct radv_ps5_cs_mark {
+    uint32_t pos;
+    uint32_t dgc_dw;
+    uint64_t dgc_va;
++   uint32_t in_place_dw;
++   uint32_t *in_place;
+ };
+ 
+ struct radv_ps5_cs {
+-- 
+2.43.0
+

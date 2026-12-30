@@ -5961,7 +5961,7 @@ bool RuntimeHost::TitleVariableRefreshCurrent(const Composition& c, const rt::Ru
   return ((*attribute3 & rt::kTitleAttribute3VariableRefresh) != 0) == KitDeclaresVariableRefresh(c);
 }
 
-bool RuntimeHost::WantsProMode(Composition& c, const rt::RuntimeInstall& record) const {
+bool RuntimeHost::WantsProMode(Composition& c, const rt::RuntimeInstall& record) {
   if (!c.kit) return false;
   // As the installed kit gives them: a title still to be updated gets its parameters in the same Update.
   const auto kit = rt::KitCapabilitiesFromManifest(c.kit->capabilities, true);
@@ -5978,7 +5978,7 @@ bool RuntimeHost::WantsProMode(Composition& c, const rt::RuntimeInstall& record)
          rt::UsesFsrPssr(settings);
 }
 
-bool RuntimeHost::TitleProModeCurrent(Composition& c, const rt::RuntimeInstall& record) const {
+bool RuntimeHost::TitleProModeCurrent(Composition& c, const rt::RuntimeInstall& record) {
   const auto param = InstalledTitleParameters(record);
   // Writing again would not change a layout Playden can't edit.
   if (!param || !rt::TitleAttribute3(*param)) return true;

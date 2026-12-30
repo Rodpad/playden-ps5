@@ -18,6 +18,7 @@
 #include "runtime/artifact_hash.h"
 #include "runtime/steam_host.h"
 #include "runtime/steam_stub.h"
+#include "runtime/title_parameters.h"
 #include "runtime/publisher_account.h"
 
 #include <miniz.h>

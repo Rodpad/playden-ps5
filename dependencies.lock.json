@@ -249,9 +249,9 @@
   "prospero_kit": {
     "kit_id": "playden-kit",
     "published": false,
-    "status": "Kit 0.52, installed as playden-kit. Kit 0.51 with Wine and the any-title shell of prospero-win 147b252 (Wine 1078 and 1079, thread_scheduling for DEATHLOOP), RADV from PS5_Mesa ee4ab404 (unlocked presenting for DEATHLOOP), and the root helper built by ps5-payload-sdk master dfcd88c5 with the lazy IOMMU search, so it starts faster. Zink from PS5_Mesa 542a959c and DXVK v2.6.2-fence-fix.2 are unchanged. Denuvo games still need kstuff-ng's Syscall User Dispatch (kekcall 8) and DRM system calls on. Bottles need no Recreate.",
-    "manifest_sha256": "8d23066e4cbc0d14c9a8c46cbd320ae13e09ae37dcae31241d0f3492dae7502e",
-    "files_sha256": "dbdf8578d65c609cc8a21746845d370acddf04d6e42bb4bd137326889a8f5741",
+    "status": "Kit 0.52 with PSSR for FSR (not a released kit; made from the released 0.52, manifest 8d23066e, by tools/kit-pssr/make_kit.py, see pssr below), installed as playden-kit. Kit 0.51 with Wine and the any-title shell of prospero-win 147b252 (Wine 1078 and 1079, thread_scheduling for DEATHLOOP), RADV from PS5_Mesa ee4ab404 (unlocked presenting for DEATHLOOP), and the root helper built by ps5-payload-sdk master dfcd88c5 with the lazy IOMMU search, so it starts faster. Zink from PS5_Mesa 542a959c and DXVK v2.6.2-fence-fix.2 are unchanged. Denuvo games still need kstuff-ng's Syscall User Dispatch (kekcall 8) and DRM system calls on. Bottles need no Recreate.",
+    "manifest_sha256": "717169d58637e8431c9de2f1909473b9423fcc946be974674e951c4f0b11093f",
+    "files_sha256": "6ca0784a240ec9fda1e3f923d44e47a20c0e4e1c5bc89cb7a87d7fd85d5bedce",
     "console_root": "/data/playden/kits/playden-kit",
     "firmware": [
       "13.60"
@@ -266,6 +266,7 @@
       "display-vrr",
       "dxvk",
       "environment-file-budgets",
+      "fsr-pssr",
       "game-root-unowned",
       "game-root-usb-search",
       "helper-process",
@@ -309,6 +310,14 @@
       "archive_sha256": "54a1b0111c3fe4b785eae688af94d27e64995707ad648b6fee8000381b80d298",
       "kit_path": "mono/wine-mono-11.3.0",
       "staging": "tools/kit-h/update_r4.py: symbolic links replaced by copies of their targets, lib/mono/*-api reference assemblies left out (673 files)"
+    },
+    "pssr": {
+      "base_manifest_sha256": "8d23066e4cbc0d14c9a8c46cbd320ae13e09ae37dcae31241d0f3492dae7502e",
+      "wrapper_revision": "fb0bf5c65098059a0e7cc9bd75d8b83973239a7d",
+      "wrapper_patch": "tools/kit-pssr/prospero-win.patch, on prospero-win 147b252: the title's eboot.bin and the Vulkan driver's entry points",
+      "ps5_mesa_revision": "410200d00f13c68aa4ab8c7f66ea3458a9a2e408",
+      "ps5_mesa_patch": "tools/kit-pssr/ps5-mesa.patch, on PS5_Mesa ee4ab404: libvulkan.prx",
+      "libraries": "tools/kit-pssr/fsr/build.sh with mingw-w64 GCC 13: amd_fidelityfx_dx12.dll, amd_fidelityfx_loader_dx12.dll and amd_fidelityfx_upscaler_dx12.dll"
     },
     "template_preparation": "hl2-fresh-v16-neutral-bceed2d"
   },
