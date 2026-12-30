@@ -15,7 +15,7 @@ namespace playden::steam {
 struct AppName {
   enum class Kind : std::uint8_t { kOther = 0, kGame = 1, kDemo = 2 };
   Kind kind = Kind::kOther;
-  std::string name;  // empty for kOther
+  std::string name;  // for kOther: a DLC's name as Steam gives it (dlc_for set), else empty
   std::string icon;  // the PICS icon hash, when known
   std::uint64_t learned_at = 0;  // unix seconds
   std::uint32_t dlc_for = 0;  // a DLC's game (AppInfo::dlc_for_app_id), else 0
@@ -28,6 +28,12 @@ inline constexpr std::size_t kMaxAppNames = 20'000;
 // Other apps (DLC, tools, configs), a few bytes each and kept apart, so the DLC every license brings can't
 // push games out or be pushed out and looked up again on every load.
 inline constexpr std::size_t kMaxOtherApps = 100'000;
+// A DLC keeps its name, which a game can ask Steam for and compare (Clair Obscur knows its Deluxe Edition by it).
+// One longer than this is not kept.
+inline constexpr std::size_t kMaxDlcName = 160;
+// What a game is told a DLC is called: Steam's name without control characters, empty when that leaves nothing or it is
+// longer than kMaxDlcName.
+std::string DlcNameForGames(const std::string& name);
 
 // "app-names.cache" in user storage. Names are public data, shared by every account on the console.
 // Load returns nothing for a missing, damaged or foreign file; Save keeps the newest kMaxAppNames games and

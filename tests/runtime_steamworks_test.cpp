@@ -153,6 +153,24 @@ int main(int argc, char** argv) {
   }
   CHECK(user.find("local_save_path=C:\\Program Files (x86)\\Steam\\userdata\\0\n") != std::string::npos);
   CHECK(Read(plugin / "steam_settings/configs.app.ini") == "[app::dlcs]\nunlock_all=0\n3000=dlc3000\n3001=dlc3001\n");
+  // A DLC goes by the name Steam gives it, which a game can know it by (Clair Obscur's Deluxe Edition); one whose name
+  // isn't known, or can't stand in the file, keeps "dlc<app>".
+  {
+    auto named = identity;
+    named.dlc_names = {{3000, "Synthetic Game \xe2\x80\x93 Deluxe Edition Upgrade"}, {3001, "; not a name\n"}, {9, "not owned"}};
+    CHECK(EmulateSteamworks(root.string(), emulator, named).ok);
+    CHECK(Read(plugin / "steam_settings/configs.app.ini") ==
+          "[app::dlcs]\nunlock_all=0\n3000=Synthetic Game \xe2\x80\x93 Deluxe Edition Upgrade\n3001=dlc3001\n");
+    CHECK(SteamworksDlcName("  Two\tWords\r\n ") == "TwoWords" && SteamworksDlcName(std::string(161, 'x')).empty());
+    const auto text = SerializeSteamworksFacts({10}, {3000, 3001}, {}, {}, {}, 0, {}, named.dlc_names);
+    CHECK(text == "depots=10\ndlc=3000,3001\ndlcname=3000 Synthetic Game \xe2\x80\x93 Deluxe Edition Upgrade\n");
+    Write(root / kSteamworksFactsFile, text + "dlcname=x broken\n");
+    SteamworksIdentity read;
+    CHECK(ReadSteamworksFacts(root.string(), &read) && read.dlc_names.size() == 1 &&
+          read.dlc_names.at(3000) == "Synthetic Game \xe2\x80\x93 Deluxe Edition Upgrade");
+    fs::remove(root / kSteamworksFactsFile);
+    CHECK(EmulateSteamworks(root.string(), emulator, identity).ok);
+  }
   CHECK(Read(plugin / "steam_settings/configs.main.ini") ==
         "[main::connectivity]\ndisable_lan_only=0\noffline=0\ndisable_networking=0\n");
   // Steam network = Offline: Steam offline, the emulator's networking off; back online again.

@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -79,6 +80,9 @@ struct SteamworksIdentity {
   std::uint64_t steam_id = 0;
   std::string language = "english";
   std::vector<std::uint32_t> owned_dlc;
+  // Steam's names of DLC, by app: what the game is told a DLC is called. A game can know its DLC by name (Clair Obscur:
+  // Expedition 33 finds its Deluxe Edition that way), so one without a name here is "dlc<app>" and may not be found.
+  std::map<std::uint32_t, std::string> dlc_names;
   std::vector<std::uint32_t> excluded_dlc;  // turned off at install: never added to owned_dlc
   std::vector<std::uint32_t> depots;  // empty: no depots.txt
   // Other apps the account owns that the game may ask Steam about (kSourceSdkBaseApps), as
@@ -222,17 +226,22 @@ const char* SteamInputControllerType(const std::vector<std::string>& interfaces)
 // kept so a start before the next license read (or offline) still has them, for that account only. `save_folders`: one
 // "save=" line each; a folder IsProfileSaveFolder refuses is left out, on writing and on reading (the rest of the file
 // still reads), and so is any past kMaxProfileSaveFolders. Older Playden versions skip the lines.
+// A DLC's name as the emulator's settings and the facts file can hold it: one line, no control characters, at most 160
+// bytes, not starting with what an INI file reads as a comment. Empty when nothing usable is left.
+std::string SteamworksDlcName(const std::string& name);
 std::string SerializeSteamworksFacts(const std::vector<std::uint32_t>& depots, const std::vector<std::uint32_t>& owned_dlc,
                                      const std::string& language = {}, const std::vector<std::uint32_t>& excluded_dlc = {},
                                      const std::vector<std::uint32_t>& owned_apps = {},
                                      std::uint64_t owned_apps_account = 0,
-                                     const std::vector<std::string>& save_folders = {});
+                                     const std::vector<std::string>& save_folders = {},
+                                     const std::map<std::uint32_t, std::string>& dlc_names = {});
 bool WriteSteamworksFacts(const std::string& install_root, const std::vector<std::uint32_t>& depots,
                           const std::vector<std::uint32_t>& owned_dlc, const std::string& language = {},
                           const std::vector<std::uint32_t>& excluded_dlc = {},
                           const std::vector<std::uint32_t>& owned_apps = {},
                           std::uint64_t owned_apps_account = 0,
-                          const std::vector<std::string>& save_folders = {});
+                          const std::vector<std::string>& save_folders = {},
+                          const std::map<std::uint32_t, std::string>& dlc_names = {});
 bool ReadSteamworksFacts(const std::string& install_root, SteamworksIdentity* identity);
 
 // The account's CD key for a game Steam sells with one (appinfo legacykeyregistrationmethod and

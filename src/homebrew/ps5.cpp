@@ -1048,6 +1048,7 @@ int main() {
                     if (grant->apps.count(dlc)) owned.push_back(dlc);
                 return owned;
             };
+            config.dlc_names = [&library_backend](std::uint32_t app_id) { return library_backend.DlcNames(app_id); };
             // The Source SDK Base apps the last license read of this account grants.
             config.owned_sdk_apps = [&licensed_depots](std::uint64_t steam_id) -> std::optional<std::vector<std::uint32_t>> {
                 const auto grant = licensed_depots.Get(steam_id);

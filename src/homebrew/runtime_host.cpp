@@ -2038,6 +2038,18 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
             !listed(identity.excluded_dlc, dlc))
           added_dlc.push_back(dlc);
     identity.owned_dlc.insert(identity.owned_dlc.end(), added_dlc.begin(), added_dlc.end());
+    // Their names as Steam gives them, which a game can know its DLC by. A name learned since the facts were written is
+    // kept in them, so a start offline has it too.
+    bool names_changed = false;
+    if (config_.dlc_names)
+      for (auto& [dlc, name] : config_.dlc_names(steam_app.app_id)) {
+        name = rt::SteamworksDlcName(name);
+        if (name.empty() || !listed(identity.owned_dlc, dlc)) continue;
+        auto& kept_name = identity.dlc_names[dlc];
+        if (kept_name == name) continue;
+        kept_name = std::move(name);
+        names_changed = true;
+      }
     // The Source SDK Base apps the account owns: a license read of this account gives the whole list, which
     // replaces the saved one (an app it no longer grants goes). Without one, the saved list stands for the
     // account that saved it; another account gets none, and the saved list is kept for its own account.
@@ -2057,12 +2069,12 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
     } else if (identity.owned_apps_account != identity.steam_id) {
       identity.owned_apps.clear();
     }
-    if (!added_dlc.empty() || apps_changed) {
+    if (!added_dlc.empty() || apps_changed || names_changed) {
       const bool kept = !facts || other_store ||
                         rt::WriteSteamworksFacts(root.string(), identity.depots, identity.owned_dlc, identity.language,
                                                  identity.excluded_dlc, apps_changed ? identity.owned_apps : saved_apps,
                                                  apps_changed ? identity.owned_apps_account : saved_account,
-                                                 identity.save_folders);
+                                                 identity.save_folders, identity.dlc_names);
       const std::string failed = kept ? "" : " facts=write-failed";
       if (!added_dlc.empty()) {
         // Which DLC, so a report shows whether the one the player misses reached the emulator. A game with hundreds of

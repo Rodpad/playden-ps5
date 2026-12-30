@@ -2469,6 +2469,11 @@ void PreparesGameWithoutShippedRecipe() {
     dlc_asked.emplace_back(steam_id, app_id);
     return std::vector<std::uint32_t>{4260, 4250, 4242, 4270};
   };
+  // Steam's name of a DLC, which a game can know it by: for owned DLC only.
+  config.dlc_names = [](std::uint32_t app_id) {
+    return app_id == 4242 ? std::map<std::uint32_t, std::string>{{4250, "Example Game \xe2\x80\x93 Extras\n"}, {4270, "Turned off"}}
+                          : std::map<std::uint32_t, std::string>{};
+  };
   // The account owns Source SDK Base 2006, which a Source engine game checks before it starts.
   std::vector<std::uint64_t> sdk_asked;
   std::optional<std::vector<std::uint32_t>> sdk_owned = std::vector<std::uint32_t>{215};
@@ -2563,7 +2568,7 @@ void PreparesGameWithoutShippedRecipe() {
   const auto emulator = Read(fs::path(g_runtime_dir) / "steamworks/steam_api64.dll");
   CHECK(Read(game / "Bin/steam_api64.dll") == emulator && Read(game / "Bin/steam_api64.dll.orig") == own_api);
   CHECK(Read(game / "Bin/steam_settings/configs.user.ini").find("account_name=player\n") != std::string::npos);
-  CHECK(Read(game / "Bin/steam_settings/configs.app.ini") == "[app::dlcs]\nunlock_all=0\n4250=dlc4250\n4260=dlc4260\n");
+  CHECK(Read(game / "Bin/steam_settings/configs.app.ini") == "[app::dlcs]\nunlock_all=0\n4250=Example Game \xe2\x80\x93 Extras\n4260=dlc4260\n");
   CHECK(!dlc_asked.empty() && dlc_asked.back() == std::make_pair(std::uint64_t{76561198000000001ull}, std::uint32_t{4242}));
   // runtime.log names the added DLC, so a report shows whether the one a player misses reached the emulator.
   {
@@ -2572,7 +2577,8 @@ void PreparesGameWithoutShippedRecipe() {
   }
   // The added DLC and SDK apps stay with the download's facts, for a start before the next license read.
   CHECK(Read(game / ".playden-steam") == "depots=4243\ndlc=4250,4260\nnodlc=4270\napps=215\napps_account=76561198000000001\n"
-                                         "save=AppData/LocalLow/Studio/Example Game/Saves\n");
+                                         "save=AppData/LocalLow/Studio/Example Game/Saves\n"
+                                         "dlcname=4250 Example Game \xe2\x80\x93 Extras\n");
   // The game's Cloud save folder is in the bottle before its first start, which may come from the PS5 Home screen.
   CHECK(fs::is_directory(fixture.root / "data/playden/games/steam-4242/library/prefixes/game/drive_c/users/prospero/"
                                         "AppData/LocalLow/Studio/Example Game/Saves"));

@@ -218,6 +218,11 @@ GameSummary LicensedGame(std::uint32_t app, const AppName& name, bool shared,
 }
 
 // What PICS says an app is: a named game or demo, or something the Library leaves out (and why).
+// A DLC looked up before DLC kept their names: looked up once more, for its name.
+bool LearnedBeforeDlcNames(const AppName& name) {
+  return name.kind == AppName::Kind::kOther && name.dlc_for != 0 && name.name.empty();
+}
+
 std::optional<AppName> NameFromAppInfo(std::uint32_t app, const std::string& text, std::string* reason) {
   const auto info = ParseAppInfo(app, text);
   if (!info) {
@@ -235,6 +240,12 @@ std::optional<AppName> NameFromAppInfo(std::uint32_t app, const std::string& tex
     *reason = type != "game" && type != "demo" ? "type=" + (type.empty() ? std::string("none") : type.substr(0, 32))
                                                : "no_name";
     name.dlc_for = info->dlc_for_app_id;
+    // A DLC with no usable name keeps "dlc<app>", which is also what a game is told then: an empty name means the DLC
+    // was looked up before names were kept.
+    if (name.dlc_for != 0) {
+      if (info->name != "app_" + std::to_string(app)) name.name = DlcNameForGames(info->name);
+      if (name.name.empty()) name.name = "dlc" + std::to_string(app);
+    }
   }
   name.learned_at = UnixNow();
   return name;
@@ -398,7 +409,8 @@ void EntitledLibraryBackend::AddLicensedGames(const StoredSession& session,
     for (const auto& [package, apps] : acquisitions.package_apps) {
       if (package == 0) continue;
       for (const auto app : apps)
-        if (!listed.count(app) && !names_.count(app) && queued.insert(app).second) dlc_lookups.push_back(app);
+        if (!listed.count(app) && (!names_.count(app) || LearnedBeforeDlcNames(names_.at(app))) && queued.insert(app).second)
+          dlc_lookups.push_back(app);
     }
   }
   if (family_log_) {
@@ -430,6 +442,15 @@ std::vector<std::uint32_t> EntitledLibraryBackend::DlcOf(std::uint32_t app) {
   for (const auto& [id, name] : names_)
     if (name.kind == AppName::Kind::kOther && name.dlc_for == app) out.push_back(id);
   std::sort(out.begin(), out.end());
+  return out;
+}
+
+std::map<std::uint32_t, std::string> EntitledLibraryBackend::DlcNames(std::uint32_t app) {
+  std::lock_guard<std::mutex> lock(names_mutex_);
+  LoadNamesLocked();
+  std::map<std::uint32_t, std::string> out;
+  for (const auto& [id, name] : names_)
+    if (name.kind == AppName::Kind::kOther && name.dlc_for == app && !name.name.empty()) out[id] = name.name;
   return out;
 }
 

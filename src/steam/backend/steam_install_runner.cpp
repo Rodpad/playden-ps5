@@ -765,8 +765,12 @@ InstallRunner::Result SteamInstallRunner::Run(const StoredSession& session, std:
       if (app_id != id && entitlements.owned_apps.count(app_id)) sdk_apps.push_back(app_id);
     // The game's Cloud save folders in the Windows user folder, which the bottle gets before the game starts.
     const auto saves = cloud::ProfileSaveFolders(app->cloud, id);
+    // Each DLC's name as Steam gives it: a game can know its DLC by name.
+    std::map<std::uint32_t, std::string> dlc_names;
+    for (const auto& info : dlc_apps)
+      if (info.name != "app_" + std::to_string(info.app_id)) dlc_names[info.app_id] = info.name;
     const bool written = runtime::WriteSteamworksFacts(folder, depots, dlc, effective_language, target.excluded_dlc,
-                                                       sdk_apps, sdk_apps.empty() ? 0 : account, saves);
+                                                       sdk_apps, sdk_apps.empty() ? 0 : account, saves, dlc_names);
     // The key goes in with the facts. One that can't be written leaves the game as it would be without a key.
     if (legacy_key && !runtime::WriteLegacyKey(folder, *legacy_key)) log("legacy_key", "write-failed", "");
     if (!written) log("steamworks_facts", "write-failed", folder.c_str());

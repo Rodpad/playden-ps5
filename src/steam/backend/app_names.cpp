@@ -16,7 +16,7 @@ constexpr std::size_t kMaxIcon = 64;
 // Games and demos fill at most kMaxNamedBytes; the other apps' entries are fixed-size and fit beside them.
 constexpr std::size_t kMaxNamedBytes = 4 * 1024 * 1024;
 constexpr std::size_t kOtherEntryBytes = 4 + 1 + 8 + 2 + 2 + 4;
-constexpr std::size_t kMaxBytes = kMaxNamedBytes + kMaxOtherApps * kOtherEntryBytes;
+constexpr std::size_t kMaxBytes = kMaxNamedBytes + kMaxOtherApps * (kOtherEntryBytes + kMaxDlcName);
 
 std::uint32_t Checksum(const Bytes& bytes, std::size_t size) {
   std::uint32_t crc = 0xffffffffu;
@@ -62,6 +62,15 @@ struct Reader {
 };
 
 }  // namespace
+
+std::string DlcNameForGames(const std::string& name) {
+  std::string out;
+  for (const char c : name)
+    if (static_cast<unsigned char>(c) >= 0x20 && c != 0x7f) out.push_back(c);
+  while (!out.empty() && out.back() == ' ') out.pop_back();
+  out.erase(0, out.find_first_not_of(' '));
+  return out.size() <= kMaxDlcName ? out : std::string();
+}
 
 AppNames LoadAppNames(const Storage& storage) {
   const auto read = storage.Read(kPath, kMaxBytes);
@@ -128,10 +137,11 @@ bool SaveAppNames(const Storage& storage, const AppNames& names) {
     Number(out, id, 4);
     Number(out, static_cast<std::uint8_t>(name->kind), 1);
     Number(out, name->learned_at, 8);
-    // Another app keeps no name or icon, so it takes kOtherEntryBytes.
+    // Another app keeps no icon, and a name only when it is a DLC: at most kOtherEntryBytes + kMaxDlcName.
     const bool other = name->kind == AppName::Kind::kOther;
-    Number(out, other ? 0 : name->name.size(), 2);
-    if (!other) out.insert(out.end(), name->name.begin(), name->name.end());
+    const bool named = !other || (name->dlc_for != 0 && name->name.size() <= kMaxDlcName);
+    Number(out, named ? name->name.size() : 0, 2);
+    if (named) out.insert(out.end(), name->name.begin(), name->name.end());
     Number(out, other ? 0 : name->icon.size(), 2);
     if (!other) out.insert(out.end(), name->icon.begin(), name->icon.end());
     Number(out, name->dlc_for, 4);

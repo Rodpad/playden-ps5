@@ -181,6 +181,8 @@ struct RuntimeHostConfig {
   // the 64 that Steam's listofdlc names, or bought after the download, reach the emulator; DLC the download
   // recorded as turned off doesn't. Empty: none.
   std::function<std::vector<std::uint32_t>(std::uint64_t steam_id, std::uint32_t app_id)> owned_dlc;
+  // Steam's names of a game's DLC, for those known (names are public data, whoever's licenses they came from).
+  std::function<std::map<std::uint32_t, std::string>(std::uint32_t app_id)> dlc_names;
   // The apps of runtime::kSourceSdkBaseApps this account's licenses grant, from the Library's license read. Each
   // prepare adds them to what the download recorded and the emulator counts them as owned, for a Source engine
   // game that checks one before it starts (Black Mesa). Nullopt: no license read of this account yet, so the

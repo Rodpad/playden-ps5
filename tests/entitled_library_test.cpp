@@ -76,8 +76,9 @@ std::string AppInfoText(std::uint32_t id, const std::string& name, const std::st
 }
 
 // A DLC's app info, naming its game the way Steam does.
-std::string DlcInfoText(std::uint32_t id, std::uint32_t game) {
-  return "\"appinfo\"\n{\n\t\"appid\"\t\"" + std::to_string(id) + "\"\n\t\"common\"\n\t{\n\t\t\"type\"\t\"DLC\"\n\t}\n" +
+std::string DlcInfoText(std::uint32_t id, std::uint32_t game, const std::string& name = {}) {
+  return "\"appinfo\"\n{\n\t\"appid\"\t\"" + std::to_string(id) + "\"\n\t\"common\"\n\t{\n" +
+         (name.empty() ? "" : "\t\t\"name\"\t\"" + name + "\"\n") + "\t\t\"type\"\t\"DLC\"\n\t}\n" +
          "\t\"extended\"\n\t{\n\t\t\"dlcforappid\"\t\"" + std::to_string(game) + "\"\n\t}\n}\n";
 }
 
@@ -233,7 +234,7 @@ void LicensedFreeGamesAreAdded() {
                                       {400, {40}}};             // an app Steam doesn't know
   acquisitions.app_info = {{2767030, AppInfoText(2767030, "Synthetic Rivals", "Game")},
                            {30, AppInfoText(30, "Synthetic DLC", "DLC")},
-                           {11, DlcInfoText(11, 10)},
+                           {11, DlcInfoText(11, 10, "Synthetic Game \xe2\x80\x93 Deluxe Upgrade")},
                            {480, AppInfoText(480, "Spacewar", "Game")}};
   acquisitions.unanswered = {{40, "unknown"}};
   EntitledLibraryBackend backend(owned, acquisitions);
@@ -251,6 +252,9 @@ void LicensedFreeGamesAreAdded() {
   // The listed game's DLC is looked up after the Library's apps, for the game it names, not for the Library.
   assert((acquisitions.Requests() == std::vector<std::vector<std::uint32_t>>{{30, 40, 2767030, 11}}));
   assert((backend.DlcOf(10) == std::vector<std::uint32_t>{11}) && backend.DlcOf(20).empty() && !Find(result, 11));
+  // With the name Steam gives it, which a game can know its DLC by.
+  assert((backend.DlcNames(10) == std::map<std::uint32_t, std::string>{{11, "Synthetic Game \xe2\x80\x93 Deluxe Upgrade"}}));
+  assert(backend.DlcNames(20).empty());
   result = backend.Fetch(Session(), cancel);
   assert(result.games.size() == 3 && Find(result, 2767030));
 
@@ -348,10 +352,12 @@ void AppNamesFileRoundTrips() {
   AppNames names;
   names[10] = AppName{AppName::Kind::kGame, "Synthetic Game", "abc", 100};
   names[11] = AppName{AppName::Kind::kDemo, "Synthetic Demo", "", 101};
-  names[12] = AppName{AppName::Kind::kOther, "", "", 102, 10};
+  names[12] = AppName{AppName::Kind::kOther, "Synthetic DLC", "", 102, 10};
+  names[13] = AppName{AppName::Kind::kOther, "a tool keeps no name", "", 103, 0};
   assert(SaveAppNames(storage, names));
   auto loaded = LoadAppNames(storage);
-  assert(loaded.size() == 3 && loaded.at(10).name == "Synthetic Game" && loaded.at(10).icon == "abc" &&
+  assert(loaded.size() == 4 && loaded.at(12).name == "Synthetic DLC" && loaded.at(13).name.empty());
+  assert(loaded.at(10).name == "Synthetic Game" && loaded.at(10).icon == "abc" &&
          loaded.at(11).kind == AppName::Kind::kDemo && loaded.at(12).kind == AppName::Kind::kOther &&
          loaded.at(12).learned_at == 102 && loaded.at(12).dlc_for == 10 && loaded.at(10).dlc_for == 0);
   // A file from before DLC kept their game: its games load, its other apps are looked up again.
@@ -434,6 +440,23 @@ void NamesAreSaved() {
   const auto result = backend.Fetch(Session(), cancel);
   assert(result.games.size() == 3 && Find(result, 70) && Find(result, 70)->title == "Synthetic Free");
   assert(backend.WaitForLookups(5s) && next.Requests().empty());
+  // A DLC looked up before DLC kept their names is looked up once more, for its name, and not again after that.
+  {
+    auto old = LoadAppNames(storage);
+    old[31] = AppName{AppName::Kind::kOther, "", "", 5, 70};
+    assert(SaveAppNames(storage, old));
+    Acquisitions again;
+    again.result = acquisitions.result;
+    again.result.package_apps[310] = {31};
+    again.app_info = {{31, DlcInfoText(31, 70, "Synthetic Free: Extras")}};
+    EntitledLibraryBackend named(owned, again);
+    named.SetAppNameStorage(&storage);
+    Settled(named);
+    assert((again.Requests() == std::vector<std::vector<std::uint32_t>>{{31}}));
+    assert((named.DlcNames(70) == std::map<std::uint32_t, std::string>{{31, "Synthetic Free: Extras"}}));
+    Settled(named);
+    assert(again.Requests().size() == 1);
+  }
   std::remove((std::string(root) + "/app-names.cache").c_str());
   rmdir(root);
 }

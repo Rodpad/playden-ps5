@@ -189,7 +189,11 @@ bool WriteSettings(const fs::path& folder, const SteamworksIdentity& identity, c
                            std::to_string(identity.steam_id) + "\nlanguage=" + identity.language +
                            "\n\n[user::saves]\nlocal_save_path=" + kSteamworksSavePath + "\n";
   std::string apps = "[app::dlcs]\nunlock_all=0\n";
-  for (const auto dlc : Sorted(identity.owned_dlc)) apps += std::to_string(dlc) + "=dlc" + std::to_string(dlc) + "\n";
+  for (const auto dlc : Sorted(identity.owned_dlc)) {
+    const auto known = identity.dlc_names.find(dlc);
+    const auto name = known != identity.dlc_names.end() ? SteamworksDlcName(known->second) : std::string();
+    apps += std::to_string(dlc) + "=" + (name.empty() ? "dlc" + std::to_string(dlc) : name) + "\n";
+  }
   // With action sets the emulator answers Steam Input, for the DualSense the player holds: a PlayStation controller,
   // so the game shows its PlayStation buttons (#1500).
   const auto interfaces = SteamInterfaces(original);
@@ -828,10 +832,21 @@ std::optional<std::vector<RegistryValue>> SteamInputPadRegistryValuesIn(bool ste
   return SteamInputPadRegistryValues(steam_input_controller, player_sets, *text);
 }
 
+std::string SteamworksDlcName(const std::string& name) {
+  std::string out;
+  for (const char c : name)
+    if (static_cast<unsigned char>(c) >= 0x20 && c != 0x7f) out.push_back(c);
+  while (!out.empty() && out.back() == ' ') out.pop_back();
+  out.erase(0, out.find_first_not_of(' '));
+  if (out.empty() || out.size() > 160 || out[0] == ';' || out[0] == '#' || out[0] == '[') return {};
+  return out;
+}
+
 std::string SerializeSteamworksFacts(const std::vector<std::uint32_t>& depots, const std::vector<std::uint32_t>& owned_dlc,
                                      const std::string& language, const std::vector<std::uint32_t>& excluded_dlc,
                                      const std::vector<std::uint32_t>& owned_apps, std::uint64_t owned_apps_account,
-                                     const std::vector<std::string>& save_folders) {
+                                     const std::vector<std::string>& save_folders,
+                                     const std::map<std::uint32_t, std::string>& dlc_names) {
   std::string text = "depots=" + Join(Sorted(depots), ",") + "\ndlc=" + Join(Sorted(owned_dlc), ",") + "\n";
   // The language the depots were installed for. Older files have no line and read as English,
   // which is what they were installed in.
@@ -846,6 +861,12 @@ std::string SerializeSteamworksFacts(const std::vector<std::uint32_t>& depots, c
       text += "save=" + folder + "\n";
       ++saves;
     }
+  // "dlcname=<app> <name>", one line each, for owned DLC only. Older Playden versions skip the lines.
+  for (const auto dlc : Sorted(owned_dlc)) {
+    const auto known = dlc_names.find(dlc);
+    const auto name = known != dlc_names.end() ? SteamworksDlcName(known->second) : std::string();
+    if (!name.empty()) text += "dlcname=" + std::to_string(dlc) + " " + name + "\n";
+  }
   return text;
 }
 
@@ -853,10 +874,11 @@ bool WriteSteamworksFacts(const std::string& install_root, const std::vector<std
                           const std::vector<std::uint32_t>& owned_dlc, const std::string& language,
                           const std::vector<std::uint32_t>& excluded_dlc,
                           const std::vector<std::uint32_t>& owned_apps, std::uint64_t owned_apps_account,
-                          const std::vector<std::string>& save_folders) {
+                          const std::vector<std::string>& save_folders,
+                          const std::map<std::uint32_t, std::string>& dlc_names) {
   return WriteAtomic(fs::path(install_root) / kSteamworksFactsFile,
                      SerializeSteamworksFacts(depots, owned_dlc, language, excluded_dlc, owned_apps, owned_apps_account,
-                                              save_folders));
+                                              save_folders, dlc_names));
 }
 
 namespace {
@@ -986,6 +1008,7 @@ bool ReadSteamworksFacts(const std::string& install_root, SteamworksIdentity* id
   if (!text) return false;
   std::vector<std::uint32_t> depots, dlc, excluded, apps;
   std::vector<std::string> saves;
+  std::map<std::uint32_t, std::string> names;
   std::string language;
   std::uint64_t apps_account = 0;
   std::size_t start = 0;
@@ -1007,6 +1030,18 @@ bool ReadSteamworksFacts(const std::string& install_root, SteamworksIdentity* id
       // A folder that is not a plain path below the user folder is left out; the facts still read.
       const auto folder = line.substr(equals + 1);
       if (saves.size() < kMaxProfileSaveFolders && IsProfileSaveFolder(folder)) saves.push_back(folder);
+      continue;
+    }
+    if (line.compare(0, equals, "dlcname") == 0) {
+      // A line that doesn't read is left out; the DLC is then named as it was before names were kept.
+      const auto value = line.substr(equals + 1);
+      const auto space = value.find(' ');
+      const auto id = value.substr(0, space);
+      if (space == std::string::npos || id.empty() || id.size() > 10 || id.find_first_not_of("0123456789") != std::string::npos)
+        continue;
+      const auto app = std::strtoull(id.c_str(), nullptr, 10);
+      const auto name = SteamworksDlcName(value.substr(space + 1));
+      if (app <= 0xffffffffull && !name.empty()) names[static_cast<std::uint32_t>(app)] = name;
       continue;
     }
     if (line.compare(0, equals, "apps_account") == 0) {
@@ -1041,6 +1076,7 @@ bool ReadSteamworksFacts(const std::string& install_root, SteamworksIdentity* id
   }
   identity->depots = std::move(depots);
   identity->owned_dlc = std::move(dlc);
+  identity->dlc_names = std::move(names);
   identity->excluded_dlc = std::move(excluded);
   identity->owned_apps = std::move(apps);
   identity->owned_apps_account = apps_account;
