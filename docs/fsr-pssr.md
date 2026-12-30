@@ -11,7 +11,8 @@ settings and its saves stay; the play time the PS5 counts for it starts from zer
 ## Which games
 
 - Direct3D 12 games drawn by vkd3d-proton that ship AMD's FidelityFX libraries: `amd_fidelityfx_dx12.dll` (FSR 3.1), or
-  `amd_fidelityfx_loader_dx12.dll` with `amd_fidelityfx_upscaler_dx12.dll` (FSR 4).
+  `amd_fidelityfx_upscaler_dx12.dll` (FSR 4), with `amd_fidelityfx_loader_dx12.dll` or a loader in the game's program
+  (Clair Obscur: Expedition 33).
 - Not: games with FSR 2 or 3.0, games with FSR built into their own program, and Vulkan games. They keep their own FSR.
 - FSR frame generation stays the game's own.
 
