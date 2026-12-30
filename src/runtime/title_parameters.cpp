@@ -59,6 +59,31 @@ bool SetTitleVariableRefresh(std::string* param_json, bool supported) {
   return true;
 }
 
+bool TitleHasProMode(const std::string& param_json) {
+  const auto attribute3 = TitleAttribute3(param_json);
+  if (!attribute3 || !(*attribute3 & kTitleAttribute3ProMode)) return false;
+  const auto parsed = playden::steam::json::Parse(param_json, {64 * 1024, 8, 1024, 64 * 1024});
+  const auto* psml = parsed && parsed->is_object() ? parsed->Find("psml") : nullptr;
+  const auto* version = psml && psml->is_object() ? psml->Find("mfsrVersion") : nullptr;
+  return version && version->is_string() && version->text() == kTitleProModeVersion;
+}
+
+bool AddTitleProMode(std::string* param_json) {
+  if (!param_json) return false;
+  if (TitleHasProMode(*param_json)) return true;
+  const auto span = Attribute3Span(*param_json);
+  // Another "psml" entry is another title's own: refused rather than given a second one.
+  if (!span || param_json->find("\"psml\"") != std::string::npos) return false;
+  std::string edited = *param_json;
+  edited.replace(span->begin, span->end - span->begin,
+                 std::to_string(span->value | kTitleAttribute3ProMode) + ",\n  \"psml\": {\n    \"mfsrVersion\": \"" +
+                     kTitleProModeVersion + "\"\n  }");
+  // The entry must be the title's own, not a nested object's that held the attribute3.
+  if (!TitleHasProMode(edited)) return false;
+  *param_json = std::move(edited);
+  return true;
+}
+
 bool TitleRequestsDownloadData(const std::string& param_json) {
   if (param_json.find(kDownloadDataKey) != std::string::npos) return true;
   // The key spelled with escapes ("download\u0044ataSize") is the same key to a JSON reader.

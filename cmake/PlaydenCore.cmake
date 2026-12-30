@@ -300,6 +300,13 @@ if(BUILD_TESTING AND NOT PLAYDEN_PLATFORM_PS5)
     add_executable(runtime_title_parameters_test "${CMAKE_SOURCE_DIR}/tests/runtime_title_parameters_test.cpp")
     target_link_libraries(runtime_title_parameters_test PRIVATE playden_runtime_installs)
     add_test(NAME runtime_title_parameters COMMAND runtime_title_parameters_test)
+    # What the runtime's FidelityFX libraries (tools/kit-pssr/fsr) make of FSR's numbers for PSSR.
+    add_executable(fsr_pssr_map_test "${CMAKE_SOURCE_DIR}/tests/fsr_pssr_map_test.cpp"
+        "${CMAKE_SOURCE_DIR}/tools/kit-pssr/fsr/pssr_map.c")
+    set_source_files_properties("${CMAKE_SOURCE_DIR}/tools/kit-pssr/fsr/pssr_map.c" PROPERTIES LANGUAGE CXX)
+    target_include_directories(fsr_pssr_map_test PRIVATE "${CMAKE_SOURCE_DIR}/tools/kit-pssr/fsr")
+    target_compile_features(fsr_pssr_map_test PRIVATE cxx_std_17)
+    add_test(NAME fsr_pssr_map COMMAND fsr_pssr_map_test)
     add_executable(runtime_leftover_titles_native_policy_test
         "${CMAKE_SOURCE_DIR}/tests/runtime_leftover_titles_test.cpp"
         "${CMAKE_SOURCE_DIR}/src/runtime/leftover_titles.cpp")

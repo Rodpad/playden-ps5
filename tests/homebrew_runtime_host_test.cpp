@@ -355,6 +355,121 @@ void RegisterTitleAgainFreesTheDownloadArea() {
   restarted.Shutdown();
 }
 
+// FSR upscaling = PSSR needs a PS5 Pro title. The console keeps the parameters a title was registered with, so changing
+// the row on a prepared game makes its title out of date, and Update registers it again with the new ones; a game first
+// prepared with the row on gets them at once.
+void FsrUpscalingRegistersAPs5ProTitle(bool on_from_the_start) {
+  Fixture fixture;
+  auto config = fixture.Config();
+  config.host_namespace_prefix = fixture.root;
+  config.package_paths.console_data_root = "/data";
+  config.package_paths.host_data_root = fixture.root / "data";
+  config.package_operations.hash_file = HashArtifactFile;
+  config.package_operations.hash_bytes = HashArtifactBytes;
+  config.package_operations.free_space_unverifiable = true;
+  config.package_operations.validate_bottle = [](const fs::path& bottle) {
+    return fs::is_regular_file(bottle / "system.reg") && fs::is_regular_file(bottle / "user.reg");
+  };
+  auto kit = AnyTitleKit(fixture.root / "kit");
+  kit.capabilities.push_back(kKitFsrPssr);
+  std::sort(kit.capabilities.begin(), kit.capabilities.end());
+  config.admit_kit = [&kit](std::string*) { return std::optional<RuntimeKit>(kit); };
+  std::atomic<unsigned> uuids{0};
+  config.uuid = [&uuids]() -> std::optional<std::string> {
+    const auto next = ++uuids;
+    return std::string("00000000-0000-4000-8000-0000000000") + (next < 10 ? "0" : "") + std::to_string(next);
+  };
+  config.unix_time = [] { return std::int64_t{1760000000}; };
+  config.write_title_allow_list = [](const std::string&, std::string*) { return true; };
+  config.removal_confirm_polls = 3;
+  config.removal_poll_interval = std::chrono::milliseconds(1);
+  std::atomic<int> revision{0};
+  std::atomic<bool> pssr{on_from_the_start};
+  config.settings_record = [&](const playden::GameId&) -> std::optional<GameSettingsRecord> {
+    GameSettingsRecord record;
+    record.revision = revision;
+    if (pssr) record.overrides["fsr_upscaling"] = "pssr";
+    return record;
+  };
+  Write(fixture.root / "data/homebrew/FAKE77031/games/220/hl2.exe", "existing-game", 0644);
+  const auto param = fixture.root / "data/homebrew/FAKE78001/sce_sys/param.json";
+  const auto save = fixture.root /
+      "data/playden/games/steam-220/library/prefixes/game/drive_c/users/steamuser/AppData/Roaming/Game/save.dat";
+  const auto settled = [](const RuntimeSnapshot& s) {
+    return !s.preparing_app && (s.refusals.count(220) || (!s.installs.empty() &&
+        (s.installs[0].state == PreparationState::kReady || s.installs[0].awaiting_registration)));
+  };
+  {
+    RuntimeHost host(config);
+    CHECK(host.Start());
+    CHECK(WaitFor(host, Started).kit_available);
+    host.Prepare(Hl2());
+    const auto done = WaitFor(host, settled, 60);
+    if (done.refusals.count(220)) std::fprintf(stderr, "prepare refused: %s\n", done.refusals.at(220).c_str());
+    CHECK(!done.refusals.count(220) && done.installs[0].title_current && done.installs[0].title_pro_mode_current);
+    CHECK(TitleHasProMode(Read(param)) == on_from_the_start);
+    host.Shutdown();
+  }
+  Write(save, "player-save", 0600);
+  // The console lists the title until the remover takes it, then registers it again at the next scan.
+  std::atomic<bool> registered{true};
+  std::atomic<int> removals{0};
+  config.native.database = [&registered](const std::string& title) {
+    if (!registered) return TitleDatabaseObservation{TitleAvailability::kFree, {}};
+    return TitleDatabaseObservation{TitleAvailability::kOccupied,
+        InstalledTitleIdentity{title, "UP9000-FAKE78001_00-PROSPEROWIN00001", "/user/app/FAKE78001/sce_sys"}};
+  };
+  config.registry_transport = [&](const std::string& route, const std::string&) -> std::optional<std::string> {
+    if (route == "/api/v1/games/fakelib") return R"({"status":22,"error":"fakelib settings are only available for PS5 games"})";
+    if (route != "/api/v1/games") { registered = true; return R"({"status":0})"; }
+    const std::string is = registered ? "true" : "false";
+    return "{\"status\":0,\"games\":[{\"title_id\":\"FAKE78001\",\"installed\":" + is + ",\"managed\":" + is +
+           R"(,"mounted":false,"source_available":true,"source_type":"folder","runtime_path":"/data/homebrew/FAKE78001","path":"/data/homebrew/FAKE78001"}]})";
+  };
+  config.unregister_title = [&](const std::string& title, const std::string&) {
+    ++removals;
+    CHECK(title == "FAKE78001");
+    // The console must read the new parameters when it registers the title.
+    CHECK(TitleHasProMode(Read(param)) == pssr);
+    registered = false;
+    return TitleRemoverResult{true, 0u, "answered"};
+  };
+  RuntimeHost host(config);
+  CHECK(host.Start());
+  CHECK(WaitFor(host, Started).installs[0].title_current);
+  bool on = on_from_the_start;
+  for (int change = 1; change <= 2; ++change) {
+    on = !on;
+    pssr = on;
+    ++revision;
+    // Saving the settings publishes them; the title then waits for Update.
+    const auto handled = host.Snapshot().maintenance_handled;
+    host.Maintain(220, RuntimeMaintenance::kApplySettings);
+    const auto applied = WaitFor(host, [handled](const RuntimeSnapshot& s) { return s.maintenance_handled > handled; }, 60);
+    if (!applied.maintenance.at(220).ok) std::fprintf(stderr, "apply: %s\n", applied.maintenance.at(220).message.c_str());
+    CHECK(applied.maintenance.at(220).ok);
+    CHECK(!applied.installs[0].title_current && !applied.installs[0].title_pro_mode_current &&
+          applied.installs[0].runtime_current);
+    CHECK(TitleHasProMode(Read(param)) == !on && removals == change - 1);
+    const auto prepares = host.Snapshot().prepares_handled;
+    host.Prepare(Hl2());
+    const auto updated = WaitFor(host, [&](const RuntimeSnapshot& s) { return s.prepares_handled > prepares && settled(s); }, 60);
+    if (updated.refusals.count(220)) std::fprintf(stderr, "update refused: %s\n", updated.refusals.at(220).c_str());
+    CHECK(!updated.refusals.count(220) && removals == change);
+    CHECK(TitleHasProMode(Read(param)) == on && Read(save) == "player-save");
+    registered = true;
+    if (updated.installs[0].awaiting_registration) {
+      const auto again = host.Snapshot().prepares_handled;
+      host.Prepare(Hl2());
+      WaitFor(host, [&](const RuntimeSnapshot& s) { return s.prepares_handled > again && settled(s); }, 60);
+    }
+    const auto ready = host.Snapshot();
+    CHECK(ready.installs[0].state == PreparationState::kReady && ready.installs[0].title_current &&
+          ready.installs[0].title_pro_mode_current);
+  }
+  host.Shutdown();
+}
+
 void DisplayVrrKitDeclaresTheTitleVrrSupported() {
   TitleAttribute3FollowsTheKit("64", false, "64", "262208");
   // Without display-vrr the bit goes again. The value keeps its length, so only the title's contents tell it changed.
@@ -16512,6 +16627,8 @@ int main(int argc, char** argv) {
   TitleRefusalNamesTheSourceThatCannotAnswer();
   AnyTitleKitMakesTheGameItsOwnTitle();
   DisplayVrrKitDeclaresTheTitleVrrSupported();
+  FsrUpscalingRegistersAPs5ProTitle(false);
+  FsrUpscalingRegistersAPs5ProTitle(true);
   GameTitleAsksForNoDownloadData();
   RegisterTitleAgainFreesTheDownloadArea();
   PreparationEndsAwaitingRegistration();

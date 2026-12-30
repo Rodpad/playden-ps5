@@ -418,6 +418,21 @@ std::vector<SettingDefinition> BuildCatalogue() {
                     "game", 2);
   ags.since = "0.12.0";
   list.push_back(std::move(ags));
+  // The PS5 Pro's own upscaler in place of AMD's (kit capability fsr-pssr). The game still picks the resolution it
+  // draws at, from the FSR quality mode chosen in the game. Its PS5 title has to be a PS5 Pro title for this, so a
+  // change registers the title again (RuntimeHost::TitleProModeCurrent).
+  auto fsr = Choice("fsr_upscaling", "FSR upscaling",
+                    "What upscales the picture when FSR is on in the game. The game's own FSR quality modes still "
+                    "choose the resolution.",
+                    "PSSR · amd_fidelityfx_dx12.dll", G::kGraphics,
+                    {{"game", "Game's own", "AMD's FSR, as the game ships it."},
+                     {"pssr", "PSSR",
+                      "PS5 Pro only. For Direct3D 12 games with FSR 3.1 or FSR 4; turn FSR on in the game. Other games "
+                      "stay as they are. The next Play sets up the game's PS5 title again, which resets its play time "
+                      "on the PS5. Experimental."}},
+                    "game", 1, ApplyMode::kGameClosed);
+  fsr.since = "0.15.0";
+  list.push_back(std::move(fsr));
   list.push_back(Choice("reported_vram", "Reported video memory", "How much VRAM the game is told it has. Does not add memory.",
                         "dxgi.maxDeviceMemory · d3d9.maxAvailableMemory", G::kGraphics,
                         {{"game", "DXVK default", ""}, {"2048", "2 GB", ""}, {"4096", "4 GB", ""}}, "game", 2));
@@ -827,6 +842,8 @@ std::string Unavailable(const SettingDefinition& definition, const std::string& 
   if (id == "amd_gpu_services" && !kit.amd_ags)
     return kit.amd_ags_needs_update ? kAppliesAfterKitUpdate
                                     : "Needs a newer runtime kit with its own AMD GPU Services.";
+  if (id == "fsr_upscaling" && !kit.fsr_pssr)
+    return kit.fsr_pssr_needs_update ? kAppliesAfterKitUpdate : "Needs a runtime kit with PSSR.";
   if ((id == "locale" || id == "system_locale") && !kit.windows_locale)
     return kit.windows_locale_needs_update ? kAppliesAfterKitUpdate
                                            : "Needs a newer runtime kit that sets the game's locale.";
@@ -1499,6 +1516,21 @@ bool DllOverridesName(const std::string& list, std::string_view library) {
   }
   return false;
 }
+bool SetTo(const EffectiveSettings& settings, const char* id, std::string_view value) {
+  const auto row = settings.values.find(id);
+  return row != settings.values.end() && row->second.available && row->second.value == value;
+}
+
+// Whether the profile's list gets the runtime's AMD GPU Services or FidelityFX entry: the row asks for it, and the list
+// names none of its libraries itself.
+bool AddsAmdAgsOverride(const EffectiveSettings& settings, const std::string& list) {
+  return SetTo(settings, "amd_gpu_services", "runtime") && !DllOverridesName(list, "amd_ags_x64");
+}
+bool AddsFsrPssrOverride(const EffectiveSettings& settings, const std::string& list) {
+  return UsesFsrPssr(settings) && !DllOverridesName(list, "amd_fidelityfx_dx12") &&
+         !DllOverridesName(list, "amd_fidelityfx_loader_dx12") && !DllOverridesName(list, "amd_fidelityfx_upscaler_dx12");
+}
+
 // Whether the profile adds kXnaOpenGlOverrides: an XNA game drawn with OpenGL.
 bool XnaOnOpenGl(const GameRecipe& recipe, const std::string& graphics) {
   const auto engine = std::string_view(recipe.detected).substr(0, recipe.detected.find_first_of(", "));
@@ -2088,15 +2120,21 @@ bool BuildEffectiveSettings(const GameRecipe& recipe, const SettingsPreset* pres
     return fail("dll_overrides", "library overrides are too long");
   // AMD GPU Services = Runtime kit's adds its entry to the profile's list (ProfileDllOverrides), after the XNA one: the
   // whole line has to fit, or the game would load its own library while the row says the runtime kit's.
-  if (const auto ags = out.values.find("amd_gpu_services");
-      ags != out.values.end() && ags->second.available && ags->second.value == "runtime" &&
-      !DllOverridesName(out.dll_overrides, "amd_ags_x64")) {
-    std::size_t size = std::string_view(kAmdAgsBuiltinOverride).size();
-    if (!out.dll_overrides.empty()) size += out.dll_overrides.size() + 1;
-    if (XnaOnOpenGl(recipe, out.graphics) && !DllOverridesName(out.dll_overrides, "d3d11"))
-      size += std::string_view(kXnaOpenGlOverrides).size() + 1;
-    if (size > kProsperoMaxDllOverrideBytes)
-      return fail("dll_overrides", "library overrides are too long to add AMD GPU Services");
+  // FSR upscaling = PSSR adds its own after that one, for the same reason.
+  {
+    std::size_t size = out.dll_overrides.size();
+    const auto add = [&size](std::string_view entry) { size += (size ? 1 : 0) + entry.size(); };
+    if (XnaOnOpenGl(recipe, out.graphics) && !DllOverridesName(out.dll_overrides, "d3d11")) add(kXnaOpenGlOverrides);
+    if (AddsAmdAgsOverride(out, out.dll_overrides)) {
+      add(kAmdAgsBuiltinOverride);
+      if (size > kProsperoMaxDllOverrideBytes)
+        return fail("dll_overrides", "library overrides are too long to add AMD GPU Services");
+    }
+    if (AddsFsrPssrOverride(out, out.dll_overrides)) {
+      add(kFsrPssrBuiltinOverride);
+      if (size > kProsperoMaxDllOverrideBytes)
+        return fail("dll_overrides", "library overrides are too long to add PSSR");
+    }
   }
 
   const auto& usb = out.values.at("usb_controllers");
@@ -2114,6 +2152,8 @@ bool BuildEffectiveSettings(const GameRecipe& recipe, const SettingsPreset* pres
   return true;
 }
 
+bool UsesFsrPssr(const EffectiveSettings& settings) { return SetTo(settings, "fsr_upscaling", "pssr"); }
+
 std::string ProfileDllOverrides(const GameRecipe& recipe, const EffectiveSettings& settings) {
   std::string list = settings.dll_overrides;
   // Wine Mono's FNA3D tries Direct3D 11 before OpenGL. With Graphics = OpenGL there's no DXVK, so that is Wine's own
@@ -2128,10 +2168,13 @@ std::string ProfileDllOverrides(const GameRecipe& recipe, const EffectiveSetting
   // AMD GPU Services = Runtime kit's: the runtime's built-in amd_ags_x64.dll before the game's own. Like the XNA entry
   // it is the profile's only, and a list that names amd_ags_x64 keeps its own choice. BuildEffectiveSettings refuses a
   // list it doesn't fit.
-  const auto ags = settings.values.find("amd_gpu_services");
-  if (ags != settings.values.end() && ags->second.available && ags->second.value == "runtime" &&
-      !DllOverridesName(list, "amd_ags_x64")) {
+  if (AddsAmdAgsOverride(settings, list)) {
     auto with = list.empty() ? std::string(kAmdAgsBuiltinOverride) : list + ";" + kAmdAgsBuiltinOverride;
+    if (with.size() <= kProsperoMaxDllOverrideBytes) list = std::move(with);
+  }
+  // FSR upscaling = PSSR: the runtime's built-in FidelityFX libraries before the game's own, in the same way.
+  if (AddsFsrPssrOverride(settings, list)) {
+    auto with = list.empty() ? std::string(kFsrPssrBuiltinOverride) : list + ";" + kFsrPssrBuiltinOverride;
     if (with.size() <= kProsperoMaxDllOverrideBytes) list = std::move(with);
   }
   // Steam features = Online with the Steam host: Steam's overlay stays out of the game (kSteamOverlayOffOverrides). It
@@ -5753,6 +5796,7 @@ KitCapabilities KitCapabilitiesFromManifest(const std::vector<std::string>& capa
   kit.steam_library_path = has(kKitSteamLibraryPath);
   kit.windows_locale = has(kKitWindowsLocale);
   kit.amd_ags = has(kKitAmdAgs);
+  kit.fsr_pssr = has(kKitFsrPssr);
   kit.display_120hz = has(kKitDisplay120Hz);
   kit.profile_version_2 = has(kKitProfileVersion2);
   kit.input_rumble = has(kKitInputRumble);
@@ -5819,6 +5863,11 @@ KitCapabilities KitForTitleRuntime(KitCapabilities kit, bool title_runtime_curre
   if (lacks({0, 36}) && kit.amd_ags) {
     kit.amd_ags = false;
     kit.amd_ags_needs_update = true;
+  }
+  // No released kit answers FSR with PSSR yet: only a title on the kit's own runtime has the libraries and the driver.
+  if (!title_runtime_current && kit.fsr_pssr) {
+    kit.fsr_pssr = false;
+    kit.fsr_pssr_needs_update = true;
   }
   if (lacks({0, 12}) && kit.display_120hz) {
     kit.display_120hz = false;

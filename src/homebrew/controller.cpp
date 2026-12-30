@@ -1781,7 +1781,8 @@ void Controller::TickRuntime() {
         if (const auto* view = record_of(id); moved(view))
           pending.words = "Preparing the game on its new drive…";
         else if (needs_work(view)) {
-          pending.words = !view->title_current ? "Updating runtime kit…"
+          pending.words = !view->title_current && !view->title_pro_mode_current ? "Setting up the game's PS5 title…"
+                          : !view->title_current ? "Updating runtime kit…"
                           : runtime::AdmissionNeedsRepair(view->admission) ? "Repairing game setup…"
                           : view->files_changed ? "Setting up the updated game…"
                                                 : "Updating the game's icon…";
@@ -2193,7 +2194,9 @@ void Controller::TickRuntime() {
     } else if (record && record->state == runtime::PreparationState::kReady && !record->recovery_pending &&
                !record->title_current) {
       game.status = "Runtime kit update available"; game.can_prepare = usable;
-      game.detail = "Play updates the runtime kit first; the game and its saves stay as they are";
+      game.detail = !record->title_pro_mode_current
+          ? "Play sets up the game's PS5 title again first, for FSR upscaling; the game and its saves stay as they are"
+          : "Play updates the runtime kit first; the game and its saves stay as they are";
     } else if (record && record->state == runtime::PreparationState::kReady && !record->recovery_pending &&
                runtime::AdmissionNeedsRepair(record->admission)) {
       game.status = "Needs repair"; game.can_prepare = usable;

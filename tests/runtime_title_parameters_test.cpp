@@ -44,6 +44,31 @@ int main() {
   }
   CHECK(!SetTitleVariableRefresh(nullptr, true));
 
+  // A PS5 Pro title: the bit, and the version of PSSR it asks for. Both, or PSSR's library refuses to start.
+  std::string pro = "{\n  \"attribute3\": 262208,\n  \"titleId\": \"FAKE78010\"\n}\n";
+  CHECK(!TitleHasProMode(pro));
+  CHECK(AddTitleProMode(&pro) && TitleHasProMode(pro));
+  CHECK(pro == "{\n  \"attribute3\": 4456512,\n  \"psml\": {\n    \"mfsrVersion\": \"11.00\"\n  },\n"
+               "  \"titleId\": \"FAKE78010\"\n}\n");
+  {
+    // Again changes nothing, and the other edits still find their keys.
+    const auto added = pro;
+    CHECK(AddTitleProMode(&pro) && pro == added);
+    CHECK(SetTitleVariableRefresh(&pro, false) && TitleAttribute3(pro) == 0x400040u && TitleHasProMode(pro));
+  }
+  std::string last = "{\"titleId\":\"FAKE78010\",\"attribute3\":0}";
+  CHECK(AddTitleProMode(&last) && TitleHasProMode(last) && TitleAttribute3(last) == kTitleAttribute3ProMode);
+  CHECK(!TitleHasProMode("{\"attribute3\": 4194304}"));
+  CHECK(!TitleHasProMode("{\"attribute3\": 64, \"psml\": {\"mfsrVersion\": \"11.00\"}}"));
+  CHECK(!TitleHasProMode("{\"attribute3\": 4194304, \"psml\": {\"mfsrVersion\": \"10.00\"}}"));
+  for (std::string refused : {std::string("{\"titleId\": \"FAKE78010\"}"), std::string("{\"attribute3\": \"64\"}"),
+                              std::string("{\"attribute3\": 64, \"psml\": {\"mfsrVersion\": \"10.00\"}}"),
+                              std::string("{\"nested\": {\"attribute3\": 64}}"), std::string("{\"attribute3\": 64,")}) {
+    const auto before = refused;
+    CHECK(!AddTitleProMode(&refused) && refused == before);
+  }
+  CHECK(!AddTitleProMode(nullptr));
+
   // The any-title shell's download-data request goes, and every other line stays as it was (#1001).
   const std::string shell =
       "{\n  \"attribute3\": 64,\n  \"contentVersion\": \"01.000.000\",\n  \"downloadDataSize\": 256,\n"

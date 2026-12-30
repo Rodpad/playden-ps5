@@ -366,6 +366,9 @@ struct RuntimeInstallView {
   bool awaiting_registration = false;
   // False when a Ready title was made from an earlier kit; Prepare updates it.
   bool title_current = true;
+  // False when only registering the title again puts it in, or takes it out of, PS5 Pro mode as the game's settings want
+  // (FSR upscaling = PSSR). title_current is false then too: Update does it.
+  bool title_pro_mode_current = true;
   // What the game's Steam page said about Denuvo when Playden last read it (RuntimeInstall::store_drm); empty while
   // unknown, and the controller reads the page then.
   std::string store_drm;
@@ -996,7 +999,7 @@ class RuntimeHost {
   void Publish(const std::function<void(RuntimeSnapshot&)>& change);
   // With `only`, that install's title is checked again and the others keep their last
   // check (about two seconds per title on the console).
-  void PublishInstalls(const Composition& composition, const std::string& only = {});
+  void PublishInstalls(Composition& composition, const std::string& only = {});
   // Empty when the title is Ready or, with *awaiting set, staged and waiting for the
   // console to register it; otherwise why not.
   std::string RunPrepare(Composition& composition, const RuntimePrepareRequest& request, bool* awaiting = nullptr);
@@ -1459,15 +1462,20 @@ class RuntimeHost {
   static bool KitDeclaresVariableRefresh(const Composition& composition);
   // The title's written parameters declare VRR support exactly when the kit can (an unreadable layout counts as current).
   bool TitleVariableRefreshCurrent(const Composition& composition, const runtime::RuntimeInstall& record) const;
+  // The game's saved settings have its FSR answered with PSSR on the installed kit, which only a PS5 Pro title can.
+  bool WantsProMode(Composition& composition, const runtime::RuntimeInstall& record) const;
+  // The title is a PS5 Pro title exactly when its settings want one. Not so, Update registers it again: the console
+  // keeps the parameters a title was registered with.
+  bool TitleProModeCurrent(Composition& composition, const runtime::RuntimeInstall& record) const;
   // The game's own icon file name in its folder (homebrew/gog_icon.hpp), empty when it has none.
   std::string GameIconFile(const runtime::RuntimeInstall& record) const;
   // The title's icon was written for the game's icon file it now has (none counts for metadata written
   // before sources were recorded). `icon_file`: GameIconFile(record).
   bool TitleIconCurrent(const Composition& composition, const runtime::RuntimeInstall& record,
                         const std::string& icon_file) const;
-  // Writes the game's own title name (and icon) for its PS5 title.
+  // Writes the game's own title name (and icon) for its PS5 title, a PS5 Pro title when pro_mode is set.
   runtime::PackageActionResult WriteTitleMetadata(Composition& composition, const runtime::RuntimeInstall& record,
-                                                  const std::string& title_name);
+                                                  const std::string& title_name, bool pro_mode);
   // Polls a pending launch session and ends it once its outcome is final.
   // Returns true while a session is still undecided.
   bool PollLaunch(Composition& composition);

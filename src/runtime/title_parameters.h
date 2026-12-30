@@ -18,6 +18,21 @@ std::optional<std::uint64_t> TitleAttribute3(const std::string& param_json);
 // is. False, with param_json unchanged, for any other layout.
 bool SetTitleVariableRefresh(std::string* param_json, bool supported);
 
+// param.json attribute3 bit of a title that is made for PS5 Pro. PSSR (libScePsml) refuses to start in any other title
+// (0x8a8a0012), and asks for the version entry kTitleProModeVersion as well.
+inline constexpr std::uint64_t kTitleAttribute3ProMode = 0x400000;
+// The version of PSSR the title asks for ("psml": {"mfsrVersion": …}), which the title's shell also reads: with the
+// entry it loads PSSR's library before anything else (prospero-win's pw_psml_ps5.c).
+inline constexpr const char* kTitleProModeVersion = "11.00";
+
+// Whether the title is made for PS5 Pro as Playden writes it: the attribute3 bit and the "psml" entry.
+bool TitleHasProMode(const std::string& param_json);
+
+// Sets the PS5 Pro bit in param.json's single plain decimal "attribute3" and adds the "psml" entry after it; the rest
+// of the text is kept as it is. True when it has both afterwards. False, with param_json unchanged, for any other
+// layout. There is no way back: a title without PS5 Pro mode is written from the kit's own parameters.
+bool AddTitleProMode(std::string* param_json);
+
 // Removes param.json's single top-level plain decimal "downloadDataSize" entry, the rest of the text kept as it is.
 // The system gives a title with one a download-data area of that many MiB (/download0, which a game title never
 // uses): it makes /user/download/<ID>/download0.dat when the title is registered, fully allocated, and keeps the
