@@ -1,7 +1,7 @@
 From fb0bf5c65098059a0e7cc9bd75d8b83973239a7d Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 12:29:00 +0000
-Subject: [PATCH 1/5] Load PSSR's library for a title in PS5 Pro mode, and hand
+Subject: [PATCH 1/6] Load PSSR's library for a title in PS5 Pro mode, and hand
  games its call
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
@@ -256,7 +256,7 @@ index f803e13..b5fc822 100644
 From 4cbfa488e6cdbac2ef766b7e42f1f7f6c7565597 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 13:31:40 +0000
-Subject: [PATCH 2/5] Import PSSR's functions for the graphics driver
+Subject: [PATCH 2/6] Import PSSR's functions for the graphics driver
 
 sceKernelDlsym finds only what a module exports from the library named like it
 (0x80020003 for scePsmlMfsr2Init on 14.23); these are in libScePsml_mfsr2.
@@ -555,7 +555,7 @@ index 0000000..00cbafa
 From 349e778f8002e379dda5f8cfd2ff04a7dfca4661 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 14:50:23 +0000
-Subject: [PATCH 3/5] Start AGC with the Vulkan driver's version
+Subject: [PATCH 3/6] Start AGC with the Vulkan driver's version
 
 The library keeps two versions a process: with the title's own there was no room
 for PSSR's (0x8a6c0004).
@@ -599,7 +599,7 @@ index 574a43a..b2171cf 100644
 From 0a8a57187240ee5410864b6a20a3d6bbaaf0bd07 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 15:19:56 +0000
-Subject: [PATCH 4/5] Start PSSR before the /data grant
+Subject: [PATCH 4/6] Start PSSR before the /data grant
 
 libScePsml reads its network by a path of the title's sandbox, which the
 grant takes away. Started after it, it reported no error and crashed on the
@@ -782,7 +782,7 @@ index 6fd4aef..371c31c 100644
 From 9d5866113ab6564948512365daeea4d2cc26c5d7 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 15:54:33 +0000
-Subject: [PATCH 5/5] Start PSSR after the grant, from the console's own
+Subject: [PATCH 5/6] Start PSSR after the grant, from the console's own
  network folder
 
 The library starts a thread, and the grant's helper takes only a title with
@@ -1129,6 +1129,405 @@ index 18e8280..f58875c 100644
      puts("pw_psml_ps5: ok");
      return 0;
  }
+-- 
+2.43.0
+
+
+From d2281fecc6b5094e71539ba37ae93a1ddec315a1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 20:43:50 +0000
+Subject: [PATCH 6/6] End a title that another PS5 user started
+
+A per-game title holds the saves of the PS5 user it was last set up for. After
+its /data grant, and before it opens anything of the game, it now looks whether
+that is who plays. If not, it leaves a request for the launcher, sends the
+launcher's guard payload and closes. When the console doesn't say who plays, or
+nobody was told apart yet, the title starts as before.
+---
+ Makefile                   |   3 +-
+ PUBLICATION_ALLOWLIST.txt  |   3 +
+ native/pw_title_user.c     | 120 +++++++++++++++++++++++++++++++++++++
+ native/pw_title_user.h     |  25 ++++++++
+ native/wine64_main.c       |  32 ++++++++++
+ tests/test_pw_title_user.c |  97 ++++++++++++++++++++++++++++++
+ tools/build_native.sh      |   2 +-
+ 7 files changed, 280 insertions(+), 2 deletions(-)
+ create mode 100644 native/pw_title_user.c
+ create mode 100644 native/pw_title_user.h
+ create mode 100644 tests/test_pw_title_user.c
+
+diff --git a/Makefile b/Makefile
+index 5641f29..b79b22f 100644
+--- a/Makefile
++++ b/Makefile
+@@ -174,6 +174,7 @@ $(eval $(call test_rule,test_pw_file_limits,tests/test_pw_file_limits.c native/p
+ PW_DATA_MOUNT_TEST_FLAGS := -DPW_DATA_MOUNT_HOST_TEST -DPW_DATA_MOUNT_PATH='"/tmp/pw_dm_data"' -DPW_DATA_MOUNT_WAIT_MS=200 -DPW_DATA_MOUNT_POLL_MS=50
+ $(eval $(call test_rule,test_pw_data_mount_native,tests/test_pw_data_mount_native.c native/pw_data_mount.c,$(PW_DATA_MOUNT_TEST_FLAGS)))
+ PW_LAPY_ELEVATION_TEST_FLAGS := -DPW_LAPY_HELPER_PATH='"/tmp/pw_lapy_test_helper"'
++$(eval $(call test_rule,test_pw_title_user,tests/test_pw_title_user.c native/pw_title_user.c,))
+ $(eval $(call test_rule,test_pw_lapy_elevation,tests/test_pw_lapy_elevation.c native/pw_lapy_elevation.c,$(PW_LAPY_ELEVATION_TEST_FLAGS)))
+ $(eval $(call test_rule,classify_x86,tools/classify_x86.c src/pw_x86_block.c src/pw_x87.c src/pw_guest_fp.c,))
+ $(eval $(call test_rule,dbt_differential,tools/dbt_differential.c src/pw_x86_hostexec.c src/pw_x86_engine.c src/pw_x86_cache.c src/pw_x86_block.c src/pw_x86_reencode.c src/pw_x87.c src/pw_guest_fp.c src/pw_vm.c src/pw_vm_posix.c,))
+@@ -202,7 +203,7 @@ TESTS := test_pw_title_id test_pw_title_sandbox test_pw_title_runtime test_pw_pu
+ 	test_pw_x86_engine test_pw_x86_chaining test_pw_x86_residency test_pw_x86_global_residency test_pw_x86_reencode test_pw_x86_smc test_pw_x86_fault_markers test_pw_x86_lazyflags \
+ 	test_pw_guest_call test_pw_x87 test_pw_x87_native test_pw_audio_ps5 test_pw_audio_in_ps5 test_pw_audio_mix test_pw_audio_route test_pw_audio_capture test_pw_audio_endpoints test_pw_agc_submit_lifecycle \
+ 	test_pw_videoout_layout test_pw_videoout_tile test_pw_pad_ps5 test_pw_rumble test_pw_pad_players test_pw_data_mount \
+-	test_pw_data_mount_native test_pw_lapy_elevation test_pw_file_limits \
++	test_pw_data_mount_native test_pw_title_user test_pw_lapy_elevation test_pw_file_limits \
+ 	test_vk_present_interval test_vk_radv_profile test_pw_hud
+ 
+ # The Python suites drive the built DBT tools and check the contracts the
+diff --git a/PUBLICATION_ALLOWLIST.txt b/PUBLICATION_ALLOWLIST.txt
+index 8d8078f..ccf2755 100644
+--- a/PUBLICATION_ALLOWLIST.txt
++++ b/PUBLICATION_ALLOWLIST.txt
+@@ -342,6 +342,9 @@ tests/test_pw_hid_ps5.c
+ native/pw_osk_ps5.c
+ native/pw_osk_ps5.h
+ native/pw_psml_ps5.c
++native/pw_title_user.c
++native/pw_title_user.h
++tests/test_pw_title_user.c
+ native/stubs/libScePsml.c
+ wine/ps5/pw_psml_prx.c
+ tools/build_psml_prx.sh
+diff --git a/native/pw_title_user.c b/native/pw_title_user.c
+new file mode 100644
+index 0000000..ec2d33c
+--- /dev/null
++++ b/native/pw_title_user.c
+@@ -0,0 +1,120 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#define _POSIX_C_SOURCE 200809L
++#include "pw_title_user.h"
++#include "ps5log/ps5log_ps5_net.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <netinet/in.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <sys/socket.h>
++#include <unistd.h>
++
++#define PW_TITLE_USER_LOADER_PORT 9021
++#define PW_TITLE_USER_TIMEOUT_US 5000000
++
++/* The console's sockaddr_in, as in pw_lapy_elevation.c. */
++struct pw_title_user_address {
++    uint8_t length;
++    uint8_t family;
++    uint16_t port;
++    uint32_t address;
++    uint16_t virtual_port;
++    uint8_t zero[6];
++};
++
++int pw_title_user_allows(const char *state, const char *title_id, int32_t user)
++{
++    char path[256], text[16] = "";
++    uint32_t placed = 0;
++    ssize_t got;
++    int fd;
++
++    if (user <= 0) return 1;
++    if (snprintf(path, sizeof(path), "%s/title-users/%s", state, title_id) >= (int)sizeof(path)) return 0;
++    fd = open(path, O_RDONLY | O_NOFOLLOW);
++    if (fd < 0) return errno == ENOENT;
++    got = read(fd, text, sizeof(text) - 1);
++    (void)close(fd);
++    if (got < 8) return 0;
++    for (int i = 0; i < 8; i++) {
++        const char c = text[i];
++
++        if (c >= '0' && c <= '9') placed = placed << 4 | (uint32_t)(c - '0');
++        else if (c >= 'a' && c <= 'f') placed = placed << 4 | (uint32_t)(c - 'a' + 10);
++        else return 0;
++    }
++    return (text[8] == ' ' || text[8] == '\n' || text[8] == '\0') && placed == (uint32_t)user;
++}
++
++static int write_request(const char *state, const char *title_id, int32_t user, int64_t unix_time)
++{
++    char path[256], text[64];
++    size_t size, at = 0;
++    int fd, failed = 0;
++
++    if (snprintf(path, sizeof(path), "%s/home-start", state) >= (int)sizeof(path)) return -1;
++    size = (size_t)snprintf(text, sizeof(text), "%s %08x %lld\n", title_id, (unsigned)user, (long long)unix_time);
++    if (size >= sizeof(text)) return -1;
++    (void)unlink(path);
++    fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0666);
++    if (fd < 0) return -1;
++    while (at < size) {
++        ssize_t count = write(fd, text + at, size - at);
++
++        if (count <= 0) { failed = 1; break; }
++        at += (size_t)count;
++    }
++    (void)fchmod(fd, 0666);   /* the launcher, another user, reads and removes it */
++    if (close(fd) != 0) failed = 1;
++    if (failed) (void)unlink(path);
++    return failed ? -1 : 0;
++}
++
++static int send_payload(const char *path)
++{
++    const int options[] = { 0x1105, 0x1106, 0x1109 };
++    const uint32_t timeout = PW_TITLE_USER_TIMEOUT_US;
++    struct pw_title_user_address address = { 0 };
++    uint8_t buffer[4096];
++    ssize_t count;
++    size_t sent_total = 0;
++    int file, socket, result = -1;
++
++    file = open(path, O_RDONLY | O_NOFOLLOW);
++    if (file < 0) return -1;
++    socket = ps5log_ps5_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
++    if (socket < 0) goto done;
++    for (size_t i = 0; i < sizeof(options) / sizeof(options[0]); i++)
++        if (ps5log_ps5_setsockopt(socket, 0xffff, options[i], &timeout, sizeof(timeout)) < 0) goto done;
++    address.length = sizeof(address);
++    address.family = AF_INET;
++    address.port = (uint16_t)((PW_TITLE_USER_LOADER_PORT & 0xff) << 8 | PW_TITLE_USER_LOADER_PORT >> 8);
++    address.address = UINT32_C(0x0100007f);   /* 127.0.0.1 */
++    if (ps5log_ps5_connect(socket, (const struct sockaddr *)&address, sizeof(address)) < 0) goto done;
++    while ((count = read(file, buffer, sizeof(buffer))) > 0) {
++        for (ssize_t at = 0; at < count;) {
++            long sent = ps5log_ps5_send(socket, buffer + at, (size_t)(count - at), 0);
++
++            if (sent <= 0 || sent > count - at) goto done;
++            at += sent;
++        }
++        sent_total += (size_t)count;
++    }
++    /* The end of the stream is the end of the ELF. */
++    if (count == 0 && sent_total > 0) result = 0;
++done:
++    if (socket >= 0) (void)ps5log_ps5_close(socket);
++    (void)close(file);
++    return result;
++}
++
++int pw_title_user_hand_over(const char *state, const char *title_id, int32_t user, int64_t unix_time,
++                            const char *guard_path)
++{
++    const int written = write_request(state, title_id, user, unix_time);
++
++    return send_payload(guard_path) == 0 && written == 0 ? 0 : -1;
++}
+diff --git a/native/pw_title_user.h b/native/pw_title_user.h
+new file mode 100644
+index 0000000..0f14e35
+--- /dev/null
++++ b/native/pw_title_user.h
+@@ -0,0 +1,25 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_TITLE_USER_H
++#define PW_TITLE_USER_H
++
++#include <stdint.h>
++
++/* A per-game title's saves are those of the PS5 user it was last set up for.
++ * The launcher writes that user to <state>/title-users/<title ID> as
++ * "<8 hex digits> ...". Started by somebody else, the title must not run: it
++ * leaves the request "<title ID> <user, 8 hex digits> <unix time>" in
++ * <state>/home-start and sends the launcher's guard payload, which opens the
++ * launcher once this title is gone. Needs the /data grant; makes no thread. */
++
++/* Whether the title may run for user: 1 when the file names them, when there
++ * is no file (nobody was told apart yet), or when user is not known (<= 0).
++ * 0 otherwise, also when the file can't be read or makes no sense: it is
++ * then not known whose saves these are. */
++int pw_title_user_allows(const char *state, const char *title_id, int32_t user);
++
++/* Leave the request and send the payload. 0 when both worked. The title ends
++ * in any case. */
++int pw_title_user_hand_over(const char *state, const char *title_id, int32_t user, int64_t unix_time,
++                            const char *guard_path);
++
++#endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 9ae0c35..cdfe4ee 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -56,6 +56,7 @@
+ #include "pw_hid_ps5.h"
+ #include "pw_osk_ps5.h"
+ #include "pw_psml_ps5.h"
++#include "pw_title_user.h"
+ #include "pw_videoout_ps5.h"
+ #include "pw_wine_library.h"
+ #include "pw_rumble.h"
+@@ -346,6 +347,8 @@ static const PwPadKeyMap pad_open_map[] = { { PAD_CROSS, 0x20, 0, 0, "cross" } }
+ 
+ 
+ int sceSystemServiceLoadExec(const char *path, char *const argv[]);
++int sceUserServiceInitialize(const void *);
++int sceUserServiceGetForegroundUser(int32_t *);
+ int sceKernelDlsym(int32_t handle, const char *symbol, void **address);
+ int sceSystemServiceGetAppIdOfRunningBigApp(void);
+ int sceSystemServiceKillApp(int app_id, int how, int reason, int core_dump);
+@@ -1663,6 +1666,34 @@ static int wait_for_game_drive(const PwTitlePublicationPlatform *platform, int s
+ 
+ /* Complete the one-shot helper exchange before loading profiles or starting
+  * Wine. A failed or incomplete request closes this process to Home. */
++/* Whose saves the title holds, looked at before anything of the game is
++ * opened. Started by another PS5 user it ends here, and the launcher opens in
++ * its place; the launcher's guard does the same from outside, but only runs
++ * once the launcher was opened since the console started. The user service
++ * stays up for the pad (pw_pad_ps5.c), which takes it as it finds it. */
++#define PW_LAUNCHER_STATE "/data/playden/runtime-state"
++#define PW_LAUNCHER_GUARD "/data/homebrew/FAKE77031/home-guard.elf"
++static void return_to_home(void);
++
++static void leave_to_other_user(void)
++{
++    int32_t user = -1;
++    int rc;
++
++    (void)sceUserServiceInitialize(NULL);
++    rc = sceUserServiceGetForegroundUser(&user);
++    if (rc != 0) user = -1;
++    if (pw_title_user_allows(PW_LAUNCHER_STATE, title_id, user)) {
++        PS5LOG_LOG("PW_WINE64 title user known=%d rc=0x%08x allowed", user > 0, (unsigned)rc);
++        return;
++    }
++    rc = pw_title_user_hand_over(PW_LAUNCHER_STATE, title_id, user, (int64_t)time(NULL), PW_LAUNCHER_GUARD);
++    PS5LOG_LOG("PW_WINE64 set up for another PS5 user: the launcher opens instead, handed over=%d", rc == 0);
++    ps5log_close("other-ps5-user");
++    return_to_home();
++    _exit(0);
++}
++
+ static int open_library(void)
+ {
+     PwDataMountResult mount;
+@@ -1678,6 +1709,7 @@ static int open_library(void)
+                mount.helper_errno, mount.credential_errno, mount.data_after, mount.elevated_after, mount.waited_ms,
+                mount.settled_ms, status == 0 ? library_root : "unavailable");
+     if (status != 0) return -1;
++    if (per_game_mode && !exec_chain_depth) leave_to_other_user();
+     if (per_game_mode) {
+         /* Open the session report as soon as the private library is reachable,
+          * before publication admission, so a refused start leaves its reason
+diff --git a/tests/test_pw_title_user.c b/tests/test_pw_title_user.c
+new file mode 100644
+index 0000000..e57df93
+--- /dev/null
++++ b/tests/test_pw_title_user.c
+@@ -0,0 +1,97 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#define _DEFAULT_SOURCE
++#include "../native/pw_title_user.h"
++
++#include <assert.h>
++#include <netinet/in.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++static char sent[65536];
++static size_t sent_size;
++static int refuse_connect, closes;
++
++int ps5log_ps5_socket(int domain, int type, int protocol)
++{
++    assert(domain == AF_INET && type == SOCK_STREAM && protocol == IPPROTO_TCP);
++    return 42;
++}
++int ps5log_ps5_setsockopt(int s, int level, int option, const void *value, socklen_t size)
++{
++    assert(s == 42 && level == 0xffff && option && value && size == 4);
++    return 0;
++}
++int ps5log_ps5_connect(int s, const struct sockaddr *address, socklen_t size)
++{
++    const unsigned char *raw = (const unsigned char *)address;
++
++    assert(s == 42 && size == 16 && raw[0] == 16 && raw[1] == AF_INET);
++    assert(raw[2] == 0x23 && raw[3] == 0x3d && raw[4] == 127 && raw[7] == 1);   /* 127.0.0.1:9021 */
++    return refuse_connect ? -1 : 0;
++}
++long ps5log_ps5_send(int s, const void *data, size_t size, int flags)
++{
++    assert(s == 42 && !flags);
++    if (size > 1000) size = 1000;   /* partial sends */
++    assert(sent_size + size <= sizeof(sent));
++    memcpy(sent + sent_size, data, size);
++    sent_size += size;
++    return (long)size;
++}
++int ps5log_ps5_close(int s) { assert(s == 42); closes++; return 0; }
++
++static void put(const char *path, const char *text, size_t size)
++{
++    FILE *f = fopen(path, "wb");
++
++    assert(f && fwrite(text, 1, size, f) == size && fclose(f) == 0);
++}
++
++int main(void)
++{
++    char root[] = "/tmp/pw-title-user-XXXXXX", folder[128], file[160], request[128], guard[128], text[128] = "";
++    static char elf[9000];
++    struct stat info;
++    FILE *f;
++
++    assert(mkdtemp(root));
++    snprintf(folder, sizeof(folder), "%s/title-users", root);
++    snprintf(file, sizeof(file), "%s/FAKE78001", folder);
++    snprintf(request, sizeof(request), "%s/home-start", root);
++    snprintf(guard, sizeof(guard), "%s/guard.elf", root);
++    assert(pw_title_user_allows(root, "FAKE78001", 0x1f000002));   /* nobody told apart yet */
++    assert(mkdir(folder, 0777) == 0);
++    assert(pw_title_user_allows(root, "FAKE78001", 0x1f000002));
++#define FILE_SAYS(s) put(file, s, strlen(s))
++    FILE_SAYS("1f000002 aaaa\n");
++    assert(pw_title_user_allows(root, "FAKE78001", 0x1f000002));
++    assert(!pw_title_user_allows(root, "FAKE78001", 0x10a3b2c1));
++    assert(pw_title_user_allows(root, "FAKE78001", -1));   /* the console doesn't say who plays */
++    FILE_SAYS("ffffffff placing\n");   /* nobody's while it changes hands */
++    assert(!pw_title_user_allows(root, "FAKE78001", 0x1f000002));
++    FILE_SAYS("");
++    assert(!pw_title_user_allows(root, "FAKE78001", 0x1f000002));
++    FILE_SAYS("1f0000021 a\n");
++    assert(!pw_title_user_allows(root, "FAKE78001", 0x1f000002));
++    FILE_SAYS("nonsense a\n");
++    assert(!pw_title_user_allows(root, "FAKE78001", 0x1f000002));
++
++    for (size_t i = 0; i < sizeof(elf); i++) elf[i] = (char)(i * 7);
++    assert(pw_title_user_hand_over(root, "FAKE78001", 0x1f000002, 1000, guard) != 0);   /* no payload there */
++    put(guard, elf, sizeof(elf));
++    put(request, "old", 3);
++    assert(pw_title_user_hand_over(root, "FAKE78001", 0x1f000002, 1000, guard) == 0);
++    assert(sent_size == sizeof(elf) && !memcmp(sent, elf, sizeof(elf)) && closes == 1);
++    assert((f = fopen(request, "rb")) && fread(text, 1, sizeof(text) - 1, f) && fclose(f) == 0);
++    assert(!strcmp(text, "FAKE78001 1f000002 1000\n"));
++    assert(stat(request, &info) == 0 && (info.st_mode & 0777) == 0666);
++    refuse_connect = 1;
++    assert(pw_title_user_hand_over(root, "FAKE78001", 0x1f000002, 1000, guard) != 0 && closes == 2);
++    unlink(request); unlink(guard); unlink(file); rmdir(folder); rmdir(root);
++    puts("test_pw_title_user: ok");
++    return 0;
++}
+diff --git a/tools/build_native.sh b/tools/build_native.sh
+index 7f059be..4bba391 100755
+--- a/tools/build_native.sh
++++ b/tools/build_native.sh
+@@ -275,7 +275,7 @@ sources=(
+     native/wine64_main.c native/pw_diagnostics.c native/pw_audio_ps5.c native/pw_audio_in_ps5.c native/pw_pad_ps5.c native/pw_rumble.c native/pw_agc_ps5.c
+     native/pw_agc_submit_lifecycle.c native/pw_videoout_ps5.c native/pw_data_mount.c
+     native/pw_lapy_elevation.c native/pw_file_limits.c native/pw_helper_ps5.c
+-    native/pw_wine_display.c native/pw_wine_library.c native/pw_hid_ps5.c native/pw_osk_ps5.c native/pw_psml_ps5.c
++    native/pw_wine_display.c native/pw_wine_library.c native/pw_hid_ps5.c native/pw_osk_ps5.c native/pw_psml_ps5.c native/pw_title_user.c
+     native/pw_wine_prefix.c
+     src/pw_result.c src/pw_wine_start.c src/pw_wine_launch.c src/pw_game_profile.c src/pw_steam_view.c src/pw_prefix_temp.c
+     src/pw_title_launch.c src/pw_title_id.c src/pw_title_sandbox.c src/pw_title_runtime.c src/pw_title_session.c
 -- 
 2.43.0
 
