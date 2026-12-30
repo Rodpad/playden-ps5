@@ -46,5 +46,9 @@ minutes later, or not at all after **Not now**. An account that doesn't have the
 same Steam account go through Playden too, and play the same saves.
 
 A small program, `home-guard.elf` ([tools/home-guard](../tools/home-guard)), does that: Playden sends it to the payload
-loader when it starts, and it runs until the console restarts. Its log is `/data/playden/logs/home-guard.log`. After a
-console restart, and until somebody has opened Playden once, a tile starts its game the way it was last set up.
+loader when it starts, and it runs until the console restarts. Its log is `/data/playden/logs/home-guard.log`.
+
+After a console restart that program doesn't run until somebody opens Playden. A game set up with the runtime kit's
+"title user" check looks for itself, before it reads any saves: when somebody else is playing it closes, and Playden
+opens as above. A game made with an older version of the runtime kit has no such check until it is updated to the new
+runtime kit, and starts the way it was last set up. So does one whose player the console doesn't name.
