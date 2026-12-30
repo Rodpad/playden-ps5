@@ -19,7 +19,10 @@ static int f_rel(void*c){(void)c;return 0;} static int f_size(void*c,uint32_t*w)
 static int f_disp(void*c,void*s,const float*p){(void)c;uint32_t*w=*(uint32_t**)s;w[0]=1;if(getenv("NEVER")||!(p[23]>0)||!(p[24]>p[23]))return 0x8a81000d;return 0;}
 static void*fn[8]={f_init,f_need,f_make,f_need,f_make,f_rel,f_size,f_disp};
 void pw_psml_ps5_preload(const char*p,void(*l)(const char*)){l(p);}
-void pw_psml_ps5_bind(const char*p,void(*l)(const char*)){char t[32];l(p);sprintf(t,"%lx",(unsigned long)fn);setenv("PW_PSML_LIBRARY",t,1);}
+int pw_psml_ps5_load(const char*p,void(*l)(const char*)){l(p);return 1;}
+const void*const*pw_psml_ps5_functions(void){return(const void*const*)fn;}
+void pw_psml_ps5_start(void(*l)(const char*)){char t[32];l("start");sprintf(t,"%lx",(unsigned long)fn);setenv("PW_PSML_LIBRARY",t,1);}
+char*sceKernelGetFsSandboxRandomWord(void){static char w[64]="abcdefghij";return w;}
 #include "radv_ps5_pssr.h"
 struct dp{const uint32_t*i[6];float pe;uint32_t x,y,w,h;float j[2],ms[2],mo[2],dr[2];uint8_t r[4];uint32_t f;float sh;uint32_t more[15];};
 /* As the driver calls the library. */

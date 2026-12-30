@@ -32,7 +32,7 @@ int sceKernelAllocateDirectMemory(int64_t, int64_t, size_t, size_t, int, int64_t
 int sceKernelReleaseDirectMemory(int64_t, size_t);
 
 #define LOG_PATH "/app0/pssr-test.txt"
-enum { MODES = 1 };
+enum { MODES = 5 };
 static FILE *out;
 static int mode, fails, passed;
 static const char *volatile step = "start";
@@ -529,7 +529,7 @@ static bool full_test(void)
    begin(); radv_ps5_CmdSetCheckpoint(cb, &call); vkEndCommandBuffer(cb);
    say("query: 0x%08x", (unsigned)call.result);
    if (call.result) { fails++; return false; }
-   if (mode) {
+   if (mode != 4) {
       if (!make(1920, 1080, 3840, 2160)) return false;
       const struct setup s = {"4K first", {1, 1}, {1, 1}, 1, {0, 0}, RADV_PS5_PSSR_REVERSE_DEPTH, 1, 2};
       return sequence(&s, true).status == 0;
@@ -612,21 +612,49 @@ static void look(const char *when)
 }
 static void crashed(int s, siginfo_t *i, void *c)
 {
-   (void)c;
+   const uint64_t pc = *(uint64_t *)((char *)c + 64 + 160);
+   say("CRASH pc %llx, functions[0] + %llx", (unsigned long long)pc, (unsigned long long)(pc - (uint64_t)(uintptr_t)pw_psml_ps5_functions()[0]));
    say("CRASH signal %d at address %p in step %s, functions[0] %p, functions[7] %p", s, i->si_addr, step, psml() ? psml()[0] : NULL, psml() ? psml()[7] : NULL);
    say("MODE %d CRASHED", mode);
    next_mode();
 }
-static void elevate(void)
+char *sceKernelGetFsSandboxRandomWord(void);
+static const void *library_table[9];
+/* The library's start with another sandbox word for Init (how & 1) and for the shared resources (how & 2). */
+static void start_with(const char *other, int how)
 {
-   at("elevate");
-   look("before");
-   /* It asks the console's payload loader, so only when whoever runs the test put this file there. */
-   if (access("/app0/elevate.txt", F_OK)) { say("not elevated: no elevate.txt"); return; }
-   PwDataMountResult m;
-   const int rc = pw_data_mount_request(&m);
-   say("elevate: %d, before %d, helper %d errno %d, after %d", rc, m.elevated_before, m.helper_completed, m.helper_errno, m.elevated_after);
-   look("after");
+   char *const word = sceKernelGetFsSandboxRandomWord();
+   char keep[64];
+   snprintf(keep, sizeof keep, "%s", word);
+   char hex[100]; for (int i = 0; i < 32; i++) sprintf(hex + 3 * i, "%02x ", (unsigned char)word[i]);
+   say("word %s at %p: %s", word, (void *)word, hex);
+   for (size_t i = strlen(word); i <= strlen(other); i++) if (word[i]) { say("no room for %s", other); return; }
+   at("write the word");
+   strcpy(word, other);
+   say("written; the function now answers %s at %p", sceKernelGetFsSandboxRandomWord(), (void *)sceKernelGetFsSandboxRandomWord());
+   char p[200]; snprintf(p, sizeof p, "/%s/common/psml_package", word); say("%s: %d", p, access(p, R_OK));
+   if (!(how & 1)) strcpy(word, keep);
+   memcpy(library_table, pw_psml_ps5_functions(), 8 * sizeof *library_table);
+   at("init");
+   say("init with %s: 0x%08x", word, (unsigned)((int (*)(void))(uintptr_t)library_table[0])());
+   strcpy(word, how & 2 ? other : keep);
+   struct requirement need = {0};
+   struct shared_param shared = {.w = 3840, .h = 2160};
+   at("requirement");
+   int e = ((int (*)(void *, const void *))(uintptr_t)library_table[1])(&need, &shared);
+   say("requirement with %s: 0x%08x, %llu blocks", word, (unsigned)e, (unsigned long long)need.count);
+   int64_t base = -1;
+   static struct block b[256];
+   if (e || !need.count || need.count > 256 || (e = sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), need.bytes * need.count, need.alignment, 12, &base))) { say("no memory 0x%08x", (unsigned)e); return; }
+   for (uint64_t i = 0; i < need.count; i++) b[i] = (struct block){(uint64_t)base + i * need.bytes, need.bytes};
+   shared.blocks = b; shared.count = need.count;
+   at("shared");
+   void *made = NULL;
+   e = ((int (*)(void **, const void *))(uintptr_t)library_table[2])(&made, &shared);
+   say("shared with %s: 0x%08x %p", word, (unsigned)e, made);
+   strcpy(word, keep);
+   library_table[8] = made;
+   if (made) { char t[24]; snprintf(t, sizeof t, "%llx", (unsigned long long)(uintptr_t)library_table); setenv("PW_PSML_LIBRARY", t, 1); }
 }
 int main(void)
 {
@@ -637,17 +665,23 @@ int main(void)
    /* All in one file, in the order it was written: the library says on stdout when it loads its network. */
    if (freopen(LOG_PATH, "a", stdout)) setvbuf(stdout, NULL, _IOLBF, 0);
    if (freopen(LOG_PATH, "a", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
-   say("PSSRTEST: started and shared resources made by the title's own code, before AGC");
+   static const char *const names[MODES] = {"no network folder", "no network folder at Init", "no network folder at the shared resources", "another path to it", "the title's own start, full test"};
+   say("PSSRTEST mode %d: %s", mode, names[mode]);
    step_at = time(NULL);
    pthread_t w; pthread_create(&w, NULL, watchdog, NULL);
    struct sigaction sa = {.sa_sigaction = crashed, .sa_flags = SA_SIGINFO};
    sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL); sigaction(SIGILL, &sa, NULL);
    at("library");
    pw_psml_ps5_preload("/app0/sce_sys/param.json", psml_log);
-   at("bind and start");
-   pw_psml_ps5_bind("/app0/sce_module", psml_log);
-   if (!psml()) { say("no functions"); say("MODE 0 FAILED"); next_mode(); }
-   elevate();
+   at("load");
+   if (!pw_psml_ps5_load("/app0/sce_module", psml_log)) { say("MODE %d FAILED: no functions", mode); next_mode(); }
+   if (mode == 0) look("sandbox");
+   char other[64];
+   snprintf(other, sizeof other, "./%s", sceKernelGetFsSandboxRandomWord());
+   if (mode < 3) start_with("nowhere", mode == 0 ? 3 : mode);
+   else if (mode == 3) start_with(other, 3);
+   else pw_psml_ps5_start(psml_log);
+   if (!psml()) { say("MODE %d FAILED: not started", mode); next_mode(); }
    at("agc");
    agc("8", 8, 0);
    const bool ok = vulkan_open() && full_test();
