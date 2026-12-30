@@ -7,6 +7,7 @@
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,14 +22,12 @@ VKAPI_ATTR void VKAPI_CALL radv_ps5_CmdSetCheckpoint(VkCommandBuffer, const void
 int sceAgcInit(uintptr_t, uint32_t);
 int sceKernelDebugOutText(int, const char *);
 int sceSystemServiceLoadExec(const char *, char *const[]);
-int sceSysmoduleGetModuleHandleInternal(uint32_t, int32_t *);
-int sceKernelDlsym(int32_t, const char *, void **);
 int64_t sceKernelGetDirectMemorySize(void);
 int sceKernelAllocateDirectMemory(int64_t, int64_t, size_t, size_t, int, int64_t *);
 int sceKernelReleaseDirectMemory(int64_t, size_t);
 
 #define LOG_PATH "/app0/pssr-test.txt"
-enum { MODES = 7 };
+enum { MODES = 4 };
 static FILE *out;
 static int mode, fails, passed;
 static const char *volatile step = "start";
@@ -83,32 +82,7 @@ struct block { uint64_t offset, bytes; };
 struct shared_param { uint32_t profile, flags; const struct block *blocks; uint64_t count; uint16_t w, h; uint32_t zero[9]; };
 struct context_param { uint64_t zero0; void *shared; const struct block *blocks; uint64_t count; const char *name; uint16_t w, h; uint32_t zero[9]; };
 static void *const *psml(void) { const char *t = getenv("PW_PSML_FUNCTIONS"); return t ? (void *const *)(uintptr_t)strtoull(t, NULL, 16) : NULL; }
-static int psml_init(void)
-{
-   if (!psml()) return -99;
-   const int r = ((int (*)(void))psml()[0])();
-   say("scePsmlMfsr2Init: 0x%08x", (unsigned)r);
-   return r;
-}
 static void agc(const char *what, uintptr_t a, uint32_t b) { say("sceAgcInit(%s): 0x%08x", what, (unsigned)sceAgcInit(a, b)); }
-static void agc_sweep(void)
-{
-   char line[600] = ""; size_t n = 0;
-   for (unsigned v = 0; v <= 20; v++) n += (size_t)snprintf(line + n, sizeof line - n, " %u:%08x", v, (unsigned)sceAgcInit(v, 0));
-   say("sceAgcInit sweep:%s", line);
-}
-static void requirement_sweep(void)
-{
-   static const uint16_t sizes[][2] = {{3840, 2160}, {1920, 1080}, {7680, 4320}, {0, 0}, {2560, 1440}};
-   for (unsigned p = 0; p < 4; p++)
-      for (unsigned i = 0; i < 5; i++)
-         for (unsigned f = 0; f < 2; f++) {
-            struct requirement r = {0};
-            struct shared_param s = {.profile = p, .flags = f, .w = sizes[i][0], .h = sizes[i][1]};
-            const int e = ((int (*)(void *, const void *))psml()[1])(&r, &s);
-            if (e == 0 || (p == 0 && f == 0)) say("shared need profile %u flags %u %ux%u: 0x%08x  %llx %llx %llu", p, f, s.w, s.h, (unsigned)e, (unsigned long long)r.bytes, (unsigned long long)r.alignment, (unsigned long long)r.count);
-         }
-}
 /* Shared resources and a context made here, over memory types and ways to name a block, when the driver's own fail. */
 static void direct_create(void)
 {
@@ -136,6 +110,179 @@ static void direct_create(void)
       say("direct: context need 0x%08x  %llx %llx %llu", (unsigned)e, (unsigned long long)n.bytes, (unsigned long long)n.alignment, (unsigned long long)n.count);
       return;
    }
+}
+
+/* ---- between the driver and the library: what the library is told, and which variants of it the library takes */
+struct dispatch_param {
+   const uint32_t *image[6]; /* output, colour, motion, depth, exposure, particle mask */
+   float pre_exposure;
+   uint32_t x, y, w, h;
+   float jitter[2], motion_scale[2], motion_offset[2], depth_range[2];
+   uint8_t reset, reserved, encoding, particle_bits;
+   uint32_t flags;
+   float sharpness;
+   uint32_t more[15];
+};
+_Static_assert(offsetof(struct dispatch_param, sharpness) == 0x6c, "libScePsml's layout");
+struct space { uint32_t *words; uint32_t count; };
+static void *const *real;
+static void *table[8];
+enum { ADOPT = 1, RISKY = 2 };
+struct variant { const char *name; int how; };
+static const struct variant variants[] = {
+   {"as sent", ADOPT}, {"depth range 0, 0", ADOPT}, {"depth range 0.1, 1000", ADOPT}, {"depth range 1000, 0.1", ADOPT}, {"depth range 1, 0", ADOPT},
+   {"motion scale 1", ADOPT}, {"motion scale -1", ADOPT}, {"motion scale 0", 0}, {"motion scale 1 / size", 0}, {"motion scale 2", 0},
+   {"jitter 0", 0}, {"jitter small", 0}, {"no reset", 0}, {"reset", 0}, {"flags 0", ADOPT}, {"flags 2", ADOPT}, {"flags 3", ADOPT}, {"flags 5", 0}, {"flags 1", 0},
+   {"no exposure image", ADOPT}, {"no exposure image, auto", ADOPT}, {"sharpness 0.5", ADOPT}, {"sharpness 1", ADOPT}, {"encoding 1", 0}, {"encoding 2", 0},
+   {"particle bits 1", 0}, {"pre-exposure 0.5", 0}, {"render size = output", 0}, {"render 640x360", 0}, {"render 2/3 output", 0}, {"render height 536", 0},
+   {"words 256-byte aligned space + 1", 0}, {"twice the space", 0},
+   {"images uncompressed", 0}, {"output tile 27", 0}, {"output tile 1", 0}, {"all tile 27", 0}, {"output as sampled", 0}, {"output 11_11_10", 0}, {"colour 11_11_10", 0},
+   {"motion as colour's format", 0}, {"exposure RGBA32F", 0}, {"as GTA VI sends", ADOPT},
+   {"no motion", RISKY}, {"no depth", RISKY}, {"only output and colour", RISKY}};
+enum { VARIANTS = sizeof variants / sizeof *variants };
+static uint32_t odd[6][8]; /* changed descriptors */
+static uint32_t room[0x2100] __attribute__((aligned(256)));
+static int adopted[2] = {-1, -1};
+static uint32_t OW, OH;
+static uint64_t skipped;
+
+static uint32_t *own(struct dispatch_param *p, int k)
+{
+   if (!p->image[k]) return NULL;
+   if (p->image[k] != odd[k]) { memcpy(odd[k], p->image[k], 32); p->image[k] = odd[k]; }
+   return odd[k];
+}
+static void tile(struct dispatch_param *p, int k, uint32_t mode_bits) { uint32_t *d = own(p, k); if (d) { d[3] = (d[3] & ~(31u << 20)) | mode_bits << 20; d[6] = d[7] = 0; } }
+static void format(struct dispatch_param *p, int k, uint32_t f) { uint32_t *d = own(p, k); if (d) d[1] = (d[1] & ~(511u << 20)) | f << 20; }
+static uint32_t format_of(const uint32_t *d) { return d ? d[1] >> 20 & 511 : 0; }
+static void vary(int v, struct dispatch_param *p, struct space *s)
+{
+   const char *const n = variants[v].name;
+#define IS(t) (!strcmp(n, t))
+   if (IS("depth range 0, 0")) p->depth_range[0] = p->depth_range[1] = 0;
+   if (IS("depth range 0.1, 1000")) { p->depth_range[0] = 0.1f; p->depth_range[1] = 1000; }
+   if (IS("depth range 1000, 0.1")) { p->depth_range[0] = 1000; p->depth_range[1] = 0.1f; }
+   if (IS("depth range 1, 0")) { p->depth_range[0] = 1; p->depth_range[1] = 0; }
+   if (IS("motion scale 1")) p->motion_scale[0] = p->motion_scale[1] = 1;
+   if (IS("motion scale -1")) p->motion_scale[0] = p->motion_scale[1] = -1;
+   if (IS("motion scale 0")) p->motion_scale[0] = p->motion_scale[1] = 0;
+   if (IS("motion scale 2")) p->motion_scale[0] = p->motion_scale[1] = 2;
+   if (IS("motion scale 1 / size")) { p->motion_scale[0] = 1.0f / (float)p->w; p->motion_scale[1] = 1.0f / (float)p->h; }
+   if (IS("jitter 0")) p->jitter[0] = p->jitter[1] = 0;
+   if (IS("jitter small")) p->jitter[0] = p->jitter[1] = 0.001f;
+   if (IS("no reset")) p->reset = 0;
+   if (IS("reset")) p->reset = 1;
+   if (!strncmp(n, "flags ", 6)) p->flags = (uint32_t)atoi(n + 6);
+   if (!strncmp(n, "no exposure image", 17)) p->image[4] = NULL;
+   if (IS("no exposure image, auto")) p->flags |= 2;
+   if (IS("sharpness 0.5")) p->sharpness = 0.5f;
+   if (IS("sharpness 1")) p->sharpness = 1;
+   if (IS("encoding 1")) p->encoding = 1;
+   if (IS("encoding 2")) p->encoding = 2;
+   if (IS("particle bits 1")) p->particle_bits = 1;
+   if (IS("pre-exposure 0.5")) p->pre_exposure = 0.5f;
+   if (IS("render size = output")) { p->w = OW; p->h = OH; }
+   if (IS("render 640x360")) { p->w = 640; p->h = 360; }
+   if (IS("render 2/3 output")) { p->w = OW * 2 / 3; p->h = OH * 2 / 3; }
+   if (IS("render height 536")) p->h = 536;
+   if (IS("words 256-byte aligned space + 1")) { s->words = room + 1; }
+   if (IS("twice the space")) s->count = 0x1000;
+   if (IS("images uncompressed")) for (int k = 0; k < 5; k++) { uint32_t *d = own(p, k); if (d) d[6] = d[7] = 0; }
+   if (IS("output tile 27")) tile(p, 0, 27);
+   if (IS("output tile 1")) tile(p, 0, 1);
+   if (IS("all tile 27")) for (int k = 0; k < 5; k++) tile(p, k, 27);
+   if (IS("output as sampled") && p->image[1]) { uint32_t *d = own(p, 0); d[3] = (d[3] & 0xfff00000u) | (p->image[1][3] & 0xfffffu); d[6] = p->image[1][6]; d[7] = 0; }
+   if (IS("output 11_11_10")) format(p, 0, 36);
+   if (IS("colour 11_11_10")) format(p, 1, 36);
+   if (IS("motion as colour's format")) format(p, 2, format_of(p->image[1]));
+   if (IS("exposure RGBA32F")) format(p, 4, 77);
+   if (IS("as GTA VI sends")) { p->motion_scale[0] = p->motion_scale[1] = 1; p->depth_range[0] = 0.1f; p->depth_range[1] = 1000; p->flags = 1; p->image[5] = NULL; p->sharpness = 0; }
+   if (IS("no motion") || IS("only output and colour")) p->image[2] = NULL;
+   if (IS("no depth") || IS("only output and colour")) p->image[3] = NULL;
+   if (IS("only output and colour")) p->image[4] = NULL;
+#undef IS
+}
+static int send(void *c, const struct space *s, const struct dispatch_param *p) { return ((int (*)(void *, const struct space *, const struct dispatch_param *))real[7])(c, s, p); }
+static int try(void *c, const struct dispatch_param *p, int a, int b, uint32_t *first)
+{
+   struct dispatch_param q = *p;
+   struct space s = {room, 0x800};
+   room[0] = 0;
+   vary(a, &q, &s);
+   if (b >= 0) vary(b, &q, &s);
+   const int r = send(c, &s, &q);
+   if (first) *first = s.words[0];
+   return r;
+}
+static int wrap_size(void *c, uint32_t *words)
+{
+   static int said;
+   const int r = ((int (*)(void *, uint32_t *))real[6])(c, words);
+   if (r || said++ < 2) say("library: dispatch size 0x%08x, %u words", (unsigned)r, *words);
+   return r;
+}
+static int wrap_dispatch(void *c, const struct space *s, const struct dispatch_param *p)
+{
+   static int said, swept;
+   struct dispatch_param q = *p;
+   struct space t = *s;
+   if (said++ == 0 || (OW == 3840 && said < 1000 && (said = 1000))) {
+      say("library: context %p first words %016llx %016llx", c, (unsigned long long)((uint64_t *)c)[0], (unsigned long long)((uint64_t *)c)[1]);
+      static const char *const names[6] = {"output", "colour", "motion", "depth", "exposure", "mask"};
+      for (int k = 0; k < 6; k++) if (p->image[k]) { const uint32_t *d = p->image[k]; say("library: %s %08x %08x %08x %08x %08x %08x %08x %08x", names[k], d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]); }
+      const uint32_t *w = (const uint32_t *)p;
+      say("library: from 0x30: %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x, space %p %u", w[12], w[13], w[14], w[15], w[16], w[17], w[18], w[19], w[20], w[21], w[22], w[23], w[24], w[25], w[26], w[27], (void *)s->words, s->count);
+   }
+   for (int k = 0; k < 2; k++) if (adopted[k] >= 0) vary(adopted[k], &q, &t);
+   int r = send(c, &t, &q);
+   if (r == 0 || swept == 2) return r;
+   swept++;
+   at("sweep");
+   int good = -1;
+   for (int v = 0; v < VARIANTS; v++) {
+      if (skipped >> v & 1) { say("VARIANT %-34s skipped, it crashed", variants[v].name); continue; }
+      if (variants[v].how & RISKY) write_number("/app0/pssr-at.txt", v + 1);
+      uint32_t first = 0;
+      const int e = try(c, p, v, -1, &first);
+      if (variants[v].how & RISKY) unlink("/app0/pssr-at.txt");
+      say("VARIANT %-34s 0x%08x first word %08x", variants[v].name, (unsigned)e, first);
+      if (e == 0 && good < 0 && (variants[v].how & ADOPT)) good = v;
+   }
+   if (good >= 0) { adopted[0] = good; adopted[1] = -1; }
+   else {
+      at("sweep of pairs");
+      int found = 0, codes[8] = {0}, count[8] = {0};
+      for (int a = 1; a < VARIANTS; a++)
+         for (int b = a + 1; b < VARIANTS; b++) {
+            if ((variants[a].how | variants[b].how) & RISKY) continue;
+            const int e = try(c, p, a, b, NULL);
+            for (int k = 0; k < 8; k++) if (codes[k] == e || !count[k]) { codes[k] = e; count[k]++; break; }
+            if (e) continue;
+            if (found++ < 40) say("PAIR %s + %s: taken", variants[a].name, variants[b].name);
+            if (good < 0 && (variants[a].how & variants[b].how & ADOPT)) { good = a; adopted[0] = a; adopted[1] = b; }
+         }
+      for (int k = 0; k < 8 && count[k]; k++) say("pairs: 0x%08x %d times", (unsigned)codes[k], count[k]);
+   }
+   if (good < 0) { say("SWEEP: nothing usable was taken"); return r; }
+   say("ADOPTED %s%s%s", variants[adopted[0]].name, adopted[1] >= 0 ? " + " : "", adopted[1] >= 0 ? variants[adopted[1]].name : "");
+   q = *p; t = *s;
+   for (int k = 0; k < 2; k++) if (adopted[k] >= 0) vary(adopted[k], &q, &t);
+   return send(c, &t, &q);
+}
+static void put_between(void)
+{
+   real = psml();
+   memcpy(table, real, sizeof table);
+   table[6] = (void *)(uintptr_t)wrap_size;
+   table[7] = (void *)(uintptr_t)wrap_dispatch;
+   char text[32];
+   snprintf(text, sizeof text, "%llx", (unsigned long long)(uintptr_t)table);
+   setenv("PW_PSML_FUNCTIONS", text, 1);
+   const int v = read_number("/app0/pssr-at.txt");
+   if (v > 0) { FILE *f = fopen("/app0/pssr-skip.txt", "a"); if (f) { fprintf(f, "%d\n", v); fclose(f); } unlink("/app0/pssr-at.txt"); }
+   FILE *f = fopen("/app0/pssr-skip.txt", "r");
+   int n;
+   if (f) { while (fscanf(f, "%d", &n) == 1) if (n > 0 && n <= 64) skipped |= UINT64_C(1) << (n - 1); fclose(f); }
 }
 
 /* ---- Vulkan */
@@ -249,7 +396,7 @@ static void copy(const struct image *i, bool up)
 /* ---- the picture test */
 static struct image img[5]; /* output, colour, motion, depth, exposure */
 static struct radv_ps5_pssr_call call;
-static uint32_t RW, RH, OW, OH;
+static uint32_t RW, RH;
 static struct radv_ps5_pssr_image named(const struct image *i) { return (struct radv_ps5_pssr_image){(uint64_t)(uintptr_t)i->image, i->format, i->aspect}; }
 
 /* Detail finer than a rendered pixel, in output pixels. */
@@ -363,7 +510,11 @@ static bool full_test(void)
    begin(); radv_ps5_CmdSetCheckpoint(cb, &call); vkEndCommandBuffer(cb);
    say("query: 0x%08x", (unsigned)call.result);
    if (call.result) { fails++; return false; }
-   at("requirements"); requirement_sweep();
+   if (mode == 3) {
+      if (!make(1920, 1080, 3840, 2160)) return false;
+      const struct setup s = {"4K first", {1, 1}, {1, 1}, 1, {0, 0}, RADV_PS5_PSSR_REVERSE_DEPTH, 1, 2};
+      return sequence(&s, true).status == 0;
+   }
    if (!make(960, 540, 1920, 1080)) { direct_create(); return false; }
    const uint32_t R = RADV_PS5_PSSR_REVERSE_DEPTH, A = RADV_PS5_PSSR_AUTO_EXPOSURE;
    float jx = 1, jy = 1; double best = -1e9;
@@ -415,39 +566,30 @@ int main(void)
    if (mode < 0 || mode >= MODES) mode = 0;
    out = fopen(LOG_PATH, mode ? "a" : "w");
    write_number("/app0/pssr-next.txt", mode + 1);
+   if (freopen("/app0/pssr-stdout.txt", mode ? "a" : "w", stdout)) setvbuf(stdout, NULL, _IOLBF, 0);
    if (freopen("/app0/pssr-stderr.txt", mode ? "a" : "w", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
    fprintf(stderr, "---- mode %d\n", mode);
-   static const char *const names[MODES] = {"as in the game", "version 8 first", "driver alone", "PSSR first", "PSSR first, module 1", "memory type 3", "memory type 0"};
+   static const char *const names[MODES] = {"version 8 first", "memory type 11", "memory type 10", "4K context first"};
    say("PSSRTEST mode %d: %s", mode, names[mode]);
    step_at = time(NULL);
    pthread_t w; pthread_create(&w, NULL, watchdog, NULL);
    passed = mode ? read_number("/app0/pssr-passed.txt") : 0;
    if (!mode) unlink("/app0/pssr-passed.txt");
    /* The variants only matter while nothing passes. */
-   if (passed && mode >= 4) { say("skipped: the full test has passed"); next_mode(); }
+   if (passed) { say("skipped: the full test has passed"); next_mode(); }
    at("library");
    pw_psml_ps5_preload("/app0/sce_sys/param.json", psml_log);
    pw_psml_ps5_bind("/app0/sce_module", psml_log);
    if (!psml()) { say("no functions"); next_mode(); }
-   int32_t h = -1; void *trinity = NULL;
-   sceSysmoduleGetModuleHandleInternal(0x137, &h);
-   for (int32_t k = 1; k < 0x2003 && !trinity; k = k == 1 ? 0x2001 : k + 1) if (sceKernelDlsym(k, "sceKernelIsTrinityMode", &trinity) != 0) trinity = NULL;
-   say("sceKernelIsTrinityMode: %d", trinity ? ((int (*)(void))trinity)() : -1);
+   if (!mode) { unlink("/app0/pssr-at.txt"); unlink("/app0/pssr-skip.txt"); }
+   put_between();
    at("agc");
-   uint64_t state = 0;
-   if (mode == 0) { agc("pointer, 8", (uintptr_t)&state, 8); }
-   if (mode == 1 || mode >= 5) { agc("8", 8, 0); }
-   if (mode == 5) setenv("RADV_PS5_PSSR_MEMORY_TYPE", "3", 1);
-   if (mode == 6) setenv("RADV_PS5_PSSR_MEMORY_TYPE", "0", 1);
-   if (mode == 3) { psml_init(); agc("8", 8, 0); agc_sweep(); next_mode(); }
-   if (mode == 4) {
-      void *one = NULL;
-      if (sceKernelDlsym(h, "scePsmlMfsrInit", &one) == 0 && one) say("scePsmlMfsrInit: 0x%08x", (unsigned)((int (*)(void))one)());
-      psml_init();
-   }
+   agc("8", 8, 0);
+   if (mode == 1) setenv("RADV_PS5_PSSR_MEMORY_TYPE", "11", 1);
+   if (mode == 2) setenv("RADV_PS5_PSSR_MEMORY_TYPE", "10", 1);
    bool ok = vulkan_open() && full_test();
    if (ok) write_number("/app0/pssr-passed.txt", 1);
-   else { at("after"); agc_sweep(); psml_init(); }
+   
    say("MODE %d %s, %d failures", mode, ok ? "PASSED" : "FAILED", fails);
    next_mode();
 }
