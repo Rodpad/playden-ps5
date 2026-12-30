@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Make a runtime kit with PSSR from a released one: its own files, with the Vulkan driver, the title's program and the
-FidelityFX and XeSS libraries (tools/kit-pssr/fsr/build.sh) of this change, and the capability fsr-pssr."""
+"""Make a runtime kit with PSSR and HDR from a released one: its own files, with the Vulkan driver, the title's program
+and the FidelityFX and XeSS libraries (tools/kit-pssr/fsr/build.sh) of this change, and the capabilities fsr-pssr and
+display-hdr."""
 import argparse
 import hashlib
 import json
@@ -76,7 +77,7 @@ def main():
         if not path.stat().st_mode & 0o100:
             raise SystemExit("not executable: " + str(path))
 
-    manifest["capabilities"] = sorted(set(manifest["capabilities"]) | {"fsr-pssr"})
+    manifest["capabilities"] = sorted(set(manifest["capabilities"]) | {"fsr-pssr", "display-hdr"})
     files = []
     canonical = ""
     for path in sorted((p for p in args.output.rglob("*") if p.is_file() and p != manifest_path),

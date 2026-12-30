@@ -1,7 +1,7 @@
 From fb0bf5c65098059a0e7cc9bd75d8b83973239a7d Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 12:29:00 +0000
-Subject: [PATCH 1/6] Load PSSR's library for a title in PS5 Pro mode, and hand
+Subject: [PATCH 1/7] Load PSSR's library for a title in PS5 Pro mode, and hand
  games its call
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
@@ -256,7 +256,7 @@ index f803e13..b5fc822 100644
 From 4cbfa488e6cdbac2ef766b7e42f1f7f6c7565597 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 13:31:40 +0000
-Subject: [PATCH 2/6] Import PSSR's functions for the graphics driver
+Subject: [PATCH 2/7] Import PSSR's functions for the graphics driver
 
 sceKernelDlsym finds only what a module exports from the library named like it
 (0x80020003 for scePsmlMfsr2Init on 14.23); these are in libScePsml_mfsr2.
@@ -555,7 +555,7 @@ index 0000000..00cbafa
 From 349e778f8002e379dda5f8cfd2ff04a7dfca4661 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 14:50:23 +0000
-Subject: [PATCH 3/6] Start AGC with the Vulkan driver's version
+Subject: [PATCH 3/7] Start AGC with the Vulkan driver's version
 
 The library keeps two versions a process: with the title's own there was no room
 for PSSR's (0x8a6c0004).
@@ -599,7 +599,7 @@ index 574a43a..b2171cf 100644
 From 0a8a57187240ee5410864b6a20a3d6bbaaf0bd07 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 15:19:56 +0000
-Subject: [PATCH 4/6] Start PSSR before the /data grant
+Subject: [PATCH 4/7] Start PSSR before the /data grant
 
 libScePsml reads its network by a path of the title's sandbox, which the
 grant takes away. Started after it, it reported no error and crashed on the
@@ -782,7 +782,7 @@ index 6fd4aef..371c31c 100644
 From 9d5866113ab6564948512365daeea4d2cc26c5d7 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 15:54:33 +0000
-Subject: [PATCH 5/6] Start PSSR after the grant, from the console's own
+Subject: [PATCH 5/7] Start PSSR after the grant, from the console's own
  network folder
 
 The library starts a thread, and the grant's helper takes only a title with
@@ -1136,7 +1136,7 @@ index 18e8280..f58875c 100644
 From d2281fecc6b5094e71539ba37ae93a1ddec315a1 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 20:43:50 +0000
-Subject: [PATCH 6/6] End a title that another PS5 user started
+Subject: [PATCH 6/7] End a title that another PS5 user started
 
 A per-game title holds the saves of the PS5 user it was last set up for. After
 its /data grant, and before it opens anything of the game, it now looks whether
@@ -1528,6 +1528,122 @@ index 7f059be..4bba391 100755
      native/pw_wine_prefix.c
      src/pw_result.c src/pw_wine_start.c src/pw_wine_launch.c src/pw_game_profile.c src/pw_steam_view.c src/pw_prefix_temp.c
      src/pw_title_launch.c src/pw_title_id.c src/pw_title_sandbox.c src/pw_title_runtime.c src/pw_title_session.c
+-- 
+2.43.0
+
+
+From f0dd58fb56182486c6f7a471a2b8752c318dad36 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 21:30:28 +0000
+Subject: [PATCH 7/7] Dim the overlay on HDR swapchains, leave them out of
+ frame generation
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_013tqVSKhZsrkCEVmiczcpup
+---
+ wine/ps5/pw_framegen.cpp | 45 ++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 41 insertions(+), 4 deletions(-)
+
+diff --git a/wine/ps5/pw_framegen.cpp b/wine/ps5/pw_framegen.cpp
+index 48fe831..4495a2d 100644
+--- a/wine/ps5/pw_framegen.cpp
++++ b/wine/ps5/pw_framegen.cpp
+@@ -22,6 +22,11 @@
+  * its own or whose overlay is replaced. The swapchain keeps its images and
+  * present mode, and no generator or network is loaded.
+  *
++ * With HDR output (MESA_VIDEOOUT_HDR, RADV's WSI) an SDR swapchain is
++ * converted after all of this, generated pictures and overlay included. A
++ * swapchain the program itself made for HDR gets the overlay, but no
++ * generated pictures: MihawkGen reads and writes 8-bit ones only.
++ *
+  * GPL-3.0-or-later because it links MihawkGen; libvulkan.prx, the only
+  * module it goes into, is distributed under the GPL as a whole
+  * (THIRD_PARTY.md). Linked by tools/link_radv_prx.sh. */
+@@ -73,6 +78,8 @@ struct Chain {
+     VkSwapchainKHR handle = VK_NULL_HANDLE;
+     VkExtent2D extent{};
+     uint32_t factor = 0;
++    /* of 256: how bright the overlay is drawn */
++    uint32_t hud_level = 256;
+     VkImage images[kMaxImages]{};
+     uint32_t image_count = 0;
+     fg_context *fg = nullptr;
+@@ -95,6 +102,7 @@ struct Chain {
+     VkBuffer hud_buffer[kSlots]{};
+     VkDeviceMemory hud_memory[kSlots]{};
+     uint32_t *hud_pixels[kSlots]{};
++    uint32_t hud_aside[PW_HUD_MAX_W * PW_HUD_MAX_H];
+ };
+ 
+ pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+@@ -141,6 +149,18 @@ PwHudLevel hud(void)
+     return (PwHudLevel)hud_setting;
+ }
+ 
++/* The overlay's white in a swapchain's own terms, of 256. In HDR10 (PQ) a
++ * full 1.0 would be 10000 nits: 0.58 is 203, SDR's white. Auto HDR raises an
++ * SDR swapchain's brightest: the overlay stays below them. scRGB's 1.0 is 80
++ * nits, which reads well enough. */
++uint32_t hud_level_for(VkColorSpaceKHR space)
++{
++    const char *hdr = getenv("MESA_VIDEOOUT_HDR");
++    if (space == VK_COLOR_SPACE_HDR10_ST2084_EXT) return 149;
++    if (space == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR && hdr && !strncmp(hdr, "auto", 4)) return 184;
++    return 256;
++}
++
+ /* Counting without generating: an overlay, and no factor. */
+ bool counter_only(void)
+ {
+@@ -434,8 +454,19 @@ void blit(VkCommandBuffer cmd, VkImage from, VkImage to, VkExtent2D extent)
+ bool record_hud(Chain *c, VkCommandBuffer cmd, uint32_t s, uint32_t *width, uint32_t *height)
+ {
+     if (!c->hud.image || !c->hud_pixels[s]) return false;
+-    pw_hud_draw(&c->stats, hud(), c->factor != 0, c->hud_pixels[s], PW_HUD_MAX_W, width, height);
++    /* Dimmed, it is drawn aside first: reading the mapped buffer back is slow. */
++    const bool dimmed = c->hud_level != 256;
++    pw_hud_draw(&c->stats, hud(), c->factor != 0, dimmed ? c->hud_aside : c->hud_pixels[s], PW_HUD_MAX_W, width,
++                height);
+     if (!*width || !*height) return false;
++    if (dimmed)
++        for (uint32_t y = 0; y < *height; y++)
++            for (uint32_t x = 0; x < *width; x++) {
++                const uint32_t pixel = c->hud_aside[y * PW_HUD_MAX_W + x];
++                c->hud_pixels[s][y * PW_HUD_MAX_W + x] =
++                        (pixel & 0xFF000000u) | (((pixel & 0x00FF00FFu) * c->hud_level >> 8) & 0x00FF00FFu) |
++                        (((pixel & 0x0000FF00u) * c->hud_level >> 8) & 0x0000FF00u);
++            }
+     /* What the previous present blitted from it is overwritten: its read comes first. */
+     barrier(cmd, c->hud.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+             VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+@@ -547,9 +578,14 @@ VKAPI_ATTR VkResult VKAPI_CALL fg_CreateSwapchainKHR(VkDevice device, const VkSw
+                                                      const VkAllocationCallbacks *allocator, VkSwapchainKHR *handle)
+ {
+     VkSwapchainCreateInfoKHR ours = *info;
++    const uint32_t factor = info->imageColorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR ? ::factor() : 0;
++    if (::factor() && !factor) {
++        fprintf(stderr, "pw_framegen: the program's own HDR: no pictures generated\n");
++        if (!hud()) return real_CreateSwapchainKHR(device, info, allocator, handle);
++    }
+     ours.imageUsage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+-    if (factor()) {
+-        ours.minImageCount += factor() - 1;
++    if (factor) {
++        ours.minImageCount += factor - 1;
+         ours.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+         /* FIFO paces the pictures; mailbox or immediate would drop or tear them. */
+         ours.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+@@ -564,7 +600,8 @@ VKAPI_ATTR VkResult VKAPI_CALL fg_CreateSwapchainKHR(VkDevice device, const VkSw
+     c->device = device;
+     c->handle = *handle;
+     c->extent = info->imageExtent;
+-    c->factor = factor();
++    c->factor = factor;
++    c->hud_level = hud_level_for(info->imageColorSpace);
+     pthread_mutex_lock(&lock);
+     bool ok = setup_chain(c);
+     if (ok) {
 -- 
 2.43.0
 

@@ -1,7 +1,7 @@
 From 410200d00f13c68aa4ab8c7f66ea3458a9a2e408 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 12:20:39 +0000
-Subject: [PATCH 1/5] radv/ps5: PSSR from a command buffer
+Subject: [PATCH 1/6] radv/ps5: PSSR from a command buffer
 
 ---
  src/amd/vulkan/meson.build                  |   3 +
@@ -1242,7 +1242,7 @@ index e3063d7..d284a2f 100644
 From 5617d64f283c5b663eac1b08fcea63d4d833ca0f Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 13:31:39 +0000
-Subject: [PATCH 2/5] radv/ps5: take PSSR's functions from the title
+Subject: [PATCH 2/6] radv/ps5: take PSSR's functions from the title
 
 They are in libScePsml's second library, where sceKernelDlsym does not look.
 
@@ -1317,7 +1317,7 @@ index 3dd133f..96a4cfb 100644
 From 30984dc0b2c477da186f39dbbdef0aa31018a6e7 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 14:50:23 +0000
-Subject: [PATCH 3/5] radv/ps5: give PSSR the camera's near and far distances
+Subject: [PATCH 3/6] radv/ps5: give PSSR the camera's near and far distances
 
 The library refuses a frame without them (0x8a81000d): both must be above 0 and
 far the larger.
@@ -1415,7 +1415,7 @@ index c9eee6b..e8cc687 100644
 From b77c2743b806a8fcf3d346544419272684290487 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 15:13:11 +0000
-Subject: [PATCH 4/5] radv/ps5: let PSSR be given up after a call that crashed
+Subject: [PATCH 4/6] radv/ps5: let PSSR be given up after a call that crashed
 
 Wine ends a driver call that crashes in the middle, so libScePsml's crash
 left PSSR's lock held and the game's next FSR context waited on it for ever
@@ -1648,7 +1648,7 @@ index e8cc687..94b1ec4 100644
 From 790c48105f99732396fd40ec34f6ec087828b5c6 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 15:19:56 +0000
-Subject: [PATCH 5/5] radv/ps5: take PSSR's shared resources from the title
+Subject: [PATCH 5/6] radv/ps5: take PSSR's shared resources from the title
 
 libScePsml only finds its network before the title has its /data grant, so the
 title makes them, and the driver uses those.
@@ -1729,6 +1729,1140 @@ index a7249ff..476e079 100644
  static int
  psml_share_locked(void)
  {
+-- 
+2.43.0
+
+
+From 23ac572886361690dcc12ec2f9dae5cb5bcdf4c2 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 21:30:28 +0000
+Subject: [PATCH 6/6] wsi/videoout: show swapchains in HDR10, SDR ones
+ converted
+
+MESA_VIDEOOUT_HDR=game or auto[:WHITE[:PEAK]] registers HDR10 framebuffers
+where param.json and the display take them. HDR10 and scRGB swapchains are
+offered; SDR and scRGB images are converted by a compute pass at present.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_013tqVSKhZsrkCEVmiczcpup
+---
+ src/vulkan/wsi/wsi_common_private.h          |   2 +
+ src/vulkan/wsi/wsi_common_videoout.c         | 517 +++++++++++++++++--
+ src/vulkan/wsi/wsi_common_videoout_hdr.comp  |  85 +++
+ src/vulkan/wsi/wsi_common_videoout_hdr_spv.h | 202 ++++++++
+ 4 files changed, 768 insertions(+), 38 deletions(-)
+ create mode 100644 src/vulkan/wsi/wsi_common_videoout_hdr.comp
+ create mode 100644 src/vulkan/wsi/wsi_common_videoout_hdr_spv.h
+
+diff --git a/src/vulkan/wsi/wsi_common_private.h b/src/vulkan/wsi/wsi_common_private.h
+index e807705..20af97e 100644
+--- a/src/vulkan/wsi/wsi_common_private.h
++++ b/src/vulkan/wsi/wsi_common_private.h
+@@ -615,6 +615,8 @@ struct wsi_videoout_image_params {
+    /* The images are the application's own, blitted at present into
+     * framebuffers of a size VideoOut takes, instead of being framebuffers. */
+    bool scaled;
++   /* With scaled: converted to HDR10 there, by a shader that samples them. */
++   bool convert;
+ };
+ 
+ VkResult
+diff --git a/src/vulkan/wsi/wsi_common_videoout.c b/src/vulkan/wsi/wsi_common_videoout.c
+index b0254d1..240ea64 100644
+--- a/src/vulkan/wsi/wsi_common_videoout.c
++++ b/src/vulkan/wsi/wsi_common_videoout.c
+@@ -75,6 +75,19 @@
+  * done and the application goes on as if it had shown. A swapchain that
+  * replaces a covered one through oldSwapchain takes its place in the stack.
+  *
++ * HDR10 (MESA_VIDEOOUT_HDR): "game" or "auto", with the nits of SDR white and,
++ * for auto, of its brightest highlights after it ("auto:200:600"). Only for a
++ * title whose param.json says it shows HDR (attribute bit 0x20000000; VideoOut
++ * refuses the buffers of any other with 0x80290003) and while the display and
++ * the console's setting take HDR10: the console then drives the output in HDR
++ * for the title's whole run. Every swapchain's framebuffers are HDR10 ones
++ * then, so no size takes two of the few sets: an application that asks for an
++ * HDR10 swapchain draws into them, and any other image (SDR, or scRGB) is
++ * converted by a compute shader at its present, in place of the scaled
++ * swapchain's blit (wsi_common_videoout_hdr.comp). "game" keeps SDR's
++ * brightness; "auto" raises its highlights too. CPU frames stay SDR, which the
++ * console converts itself.
++ *
+  * A new swapchain takes its buffers from those of its size's set no
+  * swapchain holds, so it is made over or in place of a swapchain that
+  * presented only while two of them are free: a retired swapchain keeps the
+@@ -92,11 +105,13 @@
+ #include "util/os_time.h"
+ #include "util/u_math.h"
+ #include "vk_device.h"
++#include "vk_format.h"
+ #include "vk_instance.h"
+ #include "vk_physical_device.h"
+ #include "vk_util.h"
+ #include "wsi_common_entrypoints.h"
+ #include "wsi_common_private.h"
++#include "wsi_common_videoout_hdr_spv.h"
+ #include "wsi_common_videoout_scale.h"
+ 
+ #if defined(__PROSPERO__)
+@@ -149,6 +164,20 @@
+  * declare 0x40 with 0x40000. VideoOut itself grants mode 15 or refuses it. */
+ #define VIDEOOUT_ATTRIBUTE3_HIGH_FRAME_RATE 0x40u
+ 
++/* R10G10B10A2 with red in the low bits (VK_FORMAT_A2B10G10R10_UNORM_PACK32),
++ * BT.2020 primaries, PQ; found by KrisEnigma (PS5_Mesa, branch hdr10). */
++#define VIDEOOUT_PIXEL_FORMAT_HDR10 UINT64_C(0x8100070422000000)
++/* param.json's attribute bit of a title that shows HDR. */
++#define VIDEOOUT_ATTRIBUTE_HDR 0x20000000u
++/* sceVideoOutGetDeviceCapabilityInfo_'s bit for BT.2020 PQ: set while the
++ * display takes it and the console's HDR setting is on (measured by
++ * punktfunk/client-ps5: 0x181 with it on, 0x101 with it off). */
++#define VIDEOOUT_CAPABILITY_HDR10 UINT64_C(0x80)
++/* SDR white without a brightness given (ITU-R BT.2408's reference white), and
++ * the brightest highlights of "auto". */
++#define VIDEOOUT_HDR_WHITE_NITS 203
++#define VIDEOOUT_HDR_PEAK_NITS 600
++
+ #if !defined(__PROSPERO__)
+ /* The host model: flips show at once and a vblank comes every millisecond,
+  * enough for the host builds to run the swapchain's logic. */
+@@ -207,6 +236,16 @@ sceVideoOutSetFlipRate(int32_t handle, int32_t rate)
+ }
+ 
+ static uint32_t host_attribute_width, host_attribute_height;
++static bool host_attribute_hdr;
++
++/* MESA_VK_VIDEOOUT_HOST_HDR=1: a display that takes HDR10; =refuse: one whose
++ * console then refuses the buffers. */
++static int
++sceVideoOutGetDeviceCapabilityInfo_(int32_t handle, uint64_t *info, size_t size)
++{
++   *info = getenv("MESA_VK_VIDEOOUT_HOST_HDR") ? 0x181 : 0x101;
++   return 0;
++}
+ 
+ static void
+ sceVideoOutSetBufferAttribute2(void *attribute, uint64_t pixel_format, uint32_t tiling, uint32_t width,
+@@ -214,6 +253,7 @@ sceVideoOutSetBufferAttribute2(void *attribute, uint64_t pixel_format, uint32_t
+ {
+    host_attribute_width = width;
+    host_attribute_height = height;
++   host_attribute_hdr = pixel_format == VIDEOOUT_PIXEL_FORMAT_HDR10;
+ }
+ 
+ /* As measured on the console: framebuffers of the sizes VideoOut takes
+@@ -224,10 +264,13 @@ sceVideoOutRegisterBuffers2(int32_t handle, int32_t set, int32_t start, struct p
+                             int32_t count, void *attribute, int32_t reserved, void *option)
+ {
+    const VkExtent2D extent = {host_attribute_width, host_attribute_height};
+-   const int result = wsi_videoout_size_taken(extent) ? 0 : (int)0x80290005u;
++   const char *const hdr = getenv("MESA_VK_VIDEOOUT_HOST_HDR");
++   const int result = !wsi_videoout_size_taken(extent)                          ? (int)0x80290005u
++                      : host_attribute_hdr && hdr && !strcmp(hdr, "refuse") ? (int)0x80290003u
++                                                                               : 0;
+    if (getenv("MESA_VK_VIDEOOUT_HOST_LOG"))
+-      fprintf(stderr, "videoout-host: register set %d buffers %d-%d %ux%u: 0x%08x\n", set, start, start + count - 1,
+-              extent.width, extent.height, (unsigned)result);
++      fprintf(stderr, "videoout-host: register set %d buffers %d-%d %ux%u%s: 0x%08x\n", set, start,
++              start + count - 1, extent.width, extent.height, host_attribute_hdr ? " HDR10" : "", (unsigned)result);
+    return result;
+ }
+ 
+@@ -359,12 +402,19 @@ struct wsi_videoout_output {
+    bool high_frame_rate;
+    bool modes_settled;
+    bool high_mode_offered;
++   /* Swapchains get HDR10 framebuffers, and SDR images are converted: white
++    * at white_nits, the brightest highlights at peak_nits (the same for
++    * "game"). Settled when the output opens; false again once refused. */
++   bool hdr;
++   float white_nits, peak_nits;
+    /* The registered sets, one per swapchain size, set i as buffer indices
+     * i * VIDEOOUT_BUFFERS onwards. */
+    struct {
+       VkExtent2D extent;
+       /* CPU frames' own set, never a swapchain's (wsi_videoout_show_tiled). */
+       bool cpu;
++      /* Its buffers are HDR10 ones. */
++      bool hdr;
+       uint64_t buffer_bytes;
+       uint8_t *memory;
+    } set[VIDEOOUT_SETS];
+@@ -435,6 +485,24 @@ struct wsi_videoout_swapchain {
+    bool scaled;
+    VkExtent2D target;
+    VkRect2D rect;
++   /* Its images are its own, and each present converts one into its HDR10
++    * buffer with these; view 0 of an image reads it, view 1 writes the
++    * buffer. A scaled one's too, in place of the blit. */
++   bool convert;
++   struct {
++      VkSampler sampler;
++      VkDescriptorSetLayout set_layout;
++      VkPipelineLayout layout;
++      VkPipeline pipeline;
++      VkDescriptorPool pool;
++      VkDescriptorSet set[VIDEOOUT_BUFFERS];
++      VkImageView view[VIDEOOUT_BUFFERS][2];
++      struct wsi_videoout_hdr_parameters {
++         int32_t offset[2], extent[2];
++         float white_nits, peak_nits;
++         int32_t kind;
++      } parameters;
++   } hdr;
+    bool retired;
+    /* The swapchain under it in the stack, which it covers while it presents;
+     * NULL at the bottom. */
+@@ -454,10 +522,11 @@ struct wsi_videoout {
+ 
+ /* --- VideoOut ------------------------------------------------------------ */
+ 
+-/* The title's param.json: /app0's, or the one PS5_VIDEOOUT_PARAM_JSON names, for a title
+- * without /app0 (an elevated process does not see it). */
++/* Whether a number of the title's param.json has all of these bits: /app0's
++ * file, or the one PS5_VIDEOOUT_PARAM_JSON names, for a title without /app0
++ * (an elevated process does not see it). */
+ static bool
+-videoout_title_declares_high_frame_rate(void)
++videoout_title_declares(const char *key, unsigned long bits)
+ {
+    const char *const path = getenv("PS5_VIDEOOUT_PARAM_JSON");
+    FILE *const file = fopen(path != NULL && path[0] != '\0' ? path : "/app0/sce_sys/param.json", "rb");
+@@ -467,19 +536,72 @@ videoout_title_declares_high_frame_rate(void)
+    const size_t length = fread(text, 1, sizeof(text) - 1, file);
+    fclose(file);
+    text[length] = '\0';
+-   const char *at = strstr(text, "\"attribute3\"");
++   const char *at = strstr(text, key);
+    if (at == NULL || (at = strchr(at, ':')) == NULL)
+       return false;
+    const unsigned long value = strtoul(at + 1, NULL, 0);
+-   return (value & VIDEOOUT_ATTRIBUTE3_HIGH_FRAME_RATE) == VIDEOOUT_ATTRIBUTE3_HIGH_FRAME_RATE;
++   return (value & bits) == bits;
++}
++
++static bool
++videoout_title_declares_high_frame_rate(void)
++{
++   return videoout_title_declares("\"attribute3\"", VIDEOOUT_ATTRIBUTE3_HIGH_FRAME_RATE);
+ }
+ 
+ #if defined(__PROSPERO__)
+ /* Not in ps5platform/videoout.h; libSceVideoOut exports it. The status layout
+  * is not known on the PS5, so a large zeroed buffer takes it. */
+ int sceVideoOutGetResolutionStatus(int32_t handle, void *status);
++/* Nor is this one: it fills a record of the size given, 8 bytes measured. */
++int sceVideoOutGetDeviceCapabilityInfo_(int32_t handle, uint64_t *info, size_t size);
+ #endif
+ 
++/* Whether swapchains show in HDR10, from MESA_VIDEOOUT_HDR, param.json and the
++ * display. Under lock, with the output open. */
++static void
++videoout_settle_hdr_locked(void)
++{
++   struct wsi_videoout_output *out = &videoout_output;
++   const char *const value = getenv("MESA_VIDEOOUT_HDR");
++   if (value == NULL || value[0] == '\0' || strcmp(value, "off") == 0)
++      return;
++   const bool automatic = strncmp(value, "auto", 4) == 0;
++   const char *at = value + 4;
++   if ((!automatic && strncmp(value, "game", 4) != 0) || (*at != '\0' && *at != ':')) {
++      fprintf(stderr, "wsi/videoout: MESA_VIDEOOUT_HDR=%s ignored (off, game or auto[:WHITE[:PEAK]])\n", value);
++      return;
++   }
++   unsigned long nits[2] = {VIDEOOUT_HDR_WHITE_NITS, VIDEOOUT_HDR_PEAK_NITS};
++   for (unsigned i = 0; i < ARRAY_SIZE(nits) && *at == ':'; i++) {
++      char *end;
++      const unsigned long given = strtoul(at + 1, &end, 10);
++      if (given >= 50 && given <= 10000)
++         nits[i] = given;
++      at = end;
++   }
++   if (!videoout_title_declares("\"attribute\"", VIDEOOUT_ATTRIBUTE_HDR)) {
++      fprintf(stderr, "wsi/videoout: SDR output: param.json does not say the title shows HDR\n");
++      return;
++   }
++   uint64_t capability = 0;
++   const int result = sceVideoOutGetDeviceCapabilityInfo_(out->handle, &capability, sizeof(capability));
++   if (result != 0 || !(capability & VIDEOOUT_CAPABILITY_HDR10)) {
++      fprintf(stderr,
++              "wsi/videoout: SDR output: the display or the console's HDR setting does not take HDR10 (0x%08x, "
++              "%#" PRIx64 ")\n",
++              (unsigned)result, capability);
++      return;
++   }
++   out->hdr = true;
++   out->white_nits = (float)nits[0];
++   out->peak_nits = automatic ? (float)MAX2(nits[0], nits[1]) : out->white_nits;
++   fprintf(stderr, "wsi/videoout: HDR10 output, SDR white at %.0f nits%s\n", out->white_nits,
++           automatic ? "" : " and no brighter");
++   if (automatic)
++      fprintf(stderr, "wsi/videoout: auto HDR, highlights up to %.0f nits\n", out->peak_nits);
++}
++
+ /* Logs VideoOut's resolution status once, raw, as words: data for asking
+  * the output's rate instead of timing its vblanks. */
+ static void
+@@ -644,6 +766,7 @@ videoout_open_locked(void)
+    }
+    if (frame_rate >= 0)
+       videoout_flip_rate = videoout_frame_rate_flip_rate_locked((unsigned)frame_rate);
++   videoout_settle_hdr_locked();
+    return true;
+ }
+ 
+@@ -742,12 +865,12 @@ videoout_buffer_bytes(VkExtent2D extent)
+  * time a swapchain takes that size; a set stays registered for the process,
+  * as a buffer of it may be on screen. Under lock. */
+ static VkResult
+-videoout_register_kind_locked(VkExtent2D extent, bool cpu, uint32_t *set_out)
++videoout_register_kind_locked(VkExtent2D extent, bool cpu, bool hdr, uint32_t *set_out)
+ {
+    struct wsi_videoout_output *out = &videoout_output;
+    for (uint32_t i = 0; i < out->set_count; i++) {
+       if (out->set[i].extent.width == extent.width && out->set[i].extent.height == extent.height &&
+-          out->set[i].cpu == cpu) {
++          out->set[i].cpu == cpu && out->set[i].hdr == hdr) {
+          *set_out = i;
+          return VK_SUCCESS;
+       }
+@@ -804,14 +927,15 @@ videoout_register_kind_locked(VkExtent2D extent, bool cpu, uint32_t *set_out)
+    for (uint32_t i = 0; i < VIDEOOUT_BUFFERS; i++)
+       registered[i] = (struct ps5_video_out_buffer){.data = buffers + i * buffer_bytes};
+    uint8_t attribute[PS5_VIDEO_OUT_ATTRIBUTE_BYTES] = {0};
+-   sceVideoOutSetBufferAttribute2(attribute, PS5_VIDEO_OUT_PIXEL_FORMAT_B8G8R8A8_SDR,
++   sceVideoOutSetBufferAttribute2(attribute,
++                                  hdr ? VIDEOOUT_PIXEL_FORMAT_HDR10 : PS5_VIDEO_OUT_PIXEL_FORMAT_B8G8R8A8_SDR,
+                                   PS5_VIDEO_OUT_TILING_64KB_R_X, extent.width, extent.height, 0, 0, 0);
+    if (result == 0)
+       result = sceVideoOutRegisterBuffers2(out->handle, (int32_t)set, (int32_t)(set * VIDEOOUT_BUFFERS), registered,
+                                            VIDEOOUT_BUFFERS, attribute, 0, NULL);
+    if (result != 0) {
+-      fprintf(stderr, "wsi/videoout: the %ux%u framebuffers (set %u) were not registered: 0x%08x\n", extent.width,
+-              extent.height, set, (unsigned)result);
++      fprintf(stderr, "wsi/videoout: the %ux%u%s framebuffers (set %u) were not registered: 0x%08x\n", extent.width,
++              extent.height, hdr ? " HDR10" : "", set, (unsigned)result);
+       /* Nothing was registered, so nothing can flip these buffers: their
+        * memory goes back. Kept, each refusal leaked a set's worth, and a
+        * game asking again every frame (DXVK does) took all of the process's
+@@ -822,12 +946,15 @@ videoout_register_kind_locked(VkExtent2D extent, bool cpu, uint32_t *set_out)
+ #else
+       munmap(buffers, bytes);
+ #endif
+-      if (out->refused_count < VIDEOOUT_REFUSED)
++      if (hdr)
++         out->hdr = false; /* SDR ones from now on, of this size too */
++      else if (out->refused_count < VIDEOOUT_REFUSED)
+          out->refused[out->refused_count++] = extent;
+       return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    out->set[set].extent = extent;
+    out->set[set].cpu = cpu;
++   out->set[set].hdr = hdr;
+    out->set[set].buffer_bytes = buffer_bytes;
+    out->set[set].memory = buffers;
+    out->set_count++;
+@@ -835,10 +962,20 @@ videoout_register_kind_locked(VkExtent2D extent, bool cpu, uint32_t *set_out)
+    return VK_SUCCESS;
+ }
+ 
++/* A swapchain's set: HDR10 buffers while the output shows them. Refused, an
++ * SDR swapchain gets SDR ones; one the application made for HDR10 or scRGB
++ * (hdr_only) has nothing else to show in. */
+ static VkResult
+-videoout_register_locked(VkExtent2D extent, uint32_t *set_out)
++videoout_register_locked(VkExtent2D extent, bool hdr_only, uint32_t *set_out)
+ {
+-   return videoout_register_kind_locked(extent, false, set_out);
++   if (!videoout_open_locked())
++      return VK_ERROR_INITIALIZATION_FAILED;
++   if (videoout_output.hdr) {
++      const VkResult result = videoout_register_kind_locked(extent, false, true, set_out);
++      if (result == VK_SUCCESS || videoout_output.hdr)
++         return result;
++   }
++   return hdr_only ? VK_ERROR_INITIALIZATION_FAILED : videoout_register_kind_locked(extent, false, false, set_out);
+ }
+ 
+ static int64_t
+@@ -1050,7 +1187,7 @@ wsi_videoout_show_tiled(const void *tiled, uint64_t bytes, uint32_t width, uint3
+    if (out->cpu_set >= 0 && out->set[out->cpu_set].extent.width == width &&
+        out->set[out->cpu_set].extent.height == height) {
+       set = (uint32_t)out->cpu_set;
+-   } else if (videoout_register_kind_locked((VkExtent2D){width, height}, true, &set) == VK_SUCCESS) {
++   } else if (videoout_register_kind_locked((VkExtent2D){width, height}, true, false, &set) == VK_SUCCESS) {
+       out->cpu_set = (int32_t)set;
+    } else {
+       mtx_unlock(&out->lock);
+@@ -1359,22 +1496,39 @@ videoout_surface_get_capabilities2(VkIcdSurfaceBase *icd_surface, struct wsi_dev
+    return VK_SUCCESS;
+ }
+ 
+-static const VkFormat videoout_formats[] = {
+-   VK_FORMAT_B8G8R8A8_UNORM,
+-   VK_FORMAT_B8G8R8A8_SRGB,
++/* The SDR ones first: an application that takes the first gets what every
++ * title has. The rest while the output shows HDR10: HDR10's own, and scRGB,
++ * converted at present. */
++static const VkSurfaceFormatKHR videoout_formats[] = {
++   {VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR},
++   {VK_FORMAT_B8G8R8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR},
++   {VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT},
++   {VK_FORMAT_R16G16B16A16_SFLOAT, VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT},
+ };
++#define VIDEOOUT_SDR_FORMATS 2
++
++/* How many of them the output shows. Colour spaces other than SDR's belong to
++ * VK_EXT_swapchain_colorspace, but vkd3d-proton asks for them without
++ * enabling it, and HDR was asked for by name here, so all of them are listed. */
++static unsigned
++videoout_format_count(void)
++{
++   videoout_settle_modes();
++   mtx_lock(&videoout_output.lock);
++   const bool hdr = videoout_output.hdr;
++   mtx_unlock(&videoout_output.lock);
++   return hdr ? ARRAY_SIZE(videoout_formats) : VIDEOOUT_SDR_FORMATS;
++}
+ 
+ static VkResult
+ videoout_surface_get_formats(VkIcdSurfaceBase *surface, struct wsi_device *wsi_device, uint32_t *pSurfaceFormatCount,
+                              VkSurfaceFormatKHR *pSurfaceFormats)
+ {
++   const unsigned count = videoout_format_count();
+    VK_OUTARRAY_MAKE_TYPED(VkSurfaceFormatKHR, out, pSurfaceFormats, pSurfaceFormatCount);
+-   for (unsigned i = 0; i < ARRAY_SIZE(videoout_formats); i++) {
++   for (unsigned i = 0; i < count; i++) {
+       vk_outarray_append_typed(VkSurfaceFormatKHR, &out, f)
+-      {
+-         f->format = videoout_formats[i];
+-         f->colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+-      }
++         *f = videoout_formats[i];
+    }
+    return vk_outarray_status(&out);
+ }
+@@ -1383,13 +1537,13 @@ static VkResult
+ videoout_surface_get_formats2(VkIcdSurfaceBase *surface, struct wsi_device *wsi_device, const void *info_next,
+                               uint32_t *pSurfaceFormatCount, VkSurfaceFormat2KHR *pSurfaceFormats)
+ {
++   const unsigned count = videoout_format_count();
+    VK_OUTARRAY_MAKE_TYPED(VkSurfaceFormat2KHR, out, pSurfaceFormats, pSurfaceFormatCount);
+-   for (unsigned i = 0; i < ARRAY_SIZE(videoout_formats); i++) {
++   for (unsigned i = 0; i < count; i++) {
+       vk_outarray_append_typed(VkSurfaceFormat2KHR, &out, f)
+       {
+          assert(f->sType == VK_STRUCTURE_TYPE_SURFACE_FORMAT_2_KHR);
+-         f->surfaceFormat.format = videoout_formats[i];
+-         f->surfaceFormat.colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
++         f->surfaceFormat = videoout_formats[i];
+       }
+    }
+    return vk_outarray_status(&out);
+@@ -1583,7 +1737,247 @@ videoout_record_scaled_blit(const struct wsi_videoout_swapchain *chain, const st
+                            NULL, 2, barriers);
+ }
+ 
+-/* After a scaled swapchain's image is made: the framebuffer of its index as
++/* What a converting swapchain's presents share: the shader, and a descriptor
++ * set per image. The driver's own entry points, not the application's: they
++ * need no feature the application enabled. */
++static VkResult
++videoout_convert_init(struct wsi_videoout_swapchain *chain, const VkAllocationCallbacks *alloc)
++{
++   const VkDevice device = chain->base.device;
++   const struct vk_device_dispatch_table *const vk = &vk_device_from_handle(device)->dispatch_table;
++   VkResult result;
++
++   const VkSamplerCreateInfo sampler = {
++      .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
++      .magFilter = VK_FILTER_LINEAR,
++      .minFilter = VK_FILTER_LINEAR,
++      .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
++      .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
++      .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
++   };
++   result = vk->CreateSampler(device, &sampler, alloc, &chain->hdr.sampler);
++   if (result != VK_SUCCESS)
++      return result;
++
++   const VkDescriptorSetLayoutBinding bindings[] = {
++      {
++         .binding = 0,
++         .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
++         .descriptorCount = 1,
++         .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
++      },
++      {
++         .binding = 1,
++         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
++         .descriptorCount = 1,
++         .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
++      },
++   };
++   const VkDescriptorSetLayoutCreateInfo set_layout = {
++      .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
++      .bindingCount = ARRAY_SIZE(bindings),
++      .pBindings = bindings,
++   };
++   result = vk->CreateDescriptorSetLayout(device, &set_layout, alloc, &chain->hdr.set_layout);
++   if (result != VK_SUCCESS)
++      return result;
++
++   const VkPushConstantRange range = {
++      .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
++      .size = sizeof(chain->hdr.parameters),
++   };
++   const VkPipelineLayoutCreateInfo layout = {
++      .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
++      .setLayoutCount = 1,
++      .pSetLayouts = &chain->hdr.set_layout,
++      .pushConstantRangeCount = 1,
++      .pPushConstantRanges = &range,
++   };
++   result = vk->CreatePipelineLayout(device, &layout, alloc, &chain->hdr.layout);
++   if (result != VK_SUCCESS)
++      return result;
++
++   const VkShaderModuleCreateInfo module_info = {
++      .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
++      .codeSize = sizeof(wsi_videoout_hdr_spv),
++      .pCode = wsi_videoout_hdr_spv,
++   };
++   VkShaderModule module;
++   result = vk->CreateShaderModule(device, &module_info, alloc, &module);
++   if (result != VK_SUCCESS)
++      return result;
++   const VkComputePipelineCreateInfo pipeline = {
++      .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
++      .stage =
++         {
++            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
++            .stage = VK_SHADER_STAGE_COMPUTE_BIT,
++            .module = module,
++            .pName = "main",
++         },
++      .layout = chain->hdr.layout,
++   };
++   result = vk->CreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipeline, alloc, &chain->hdr.pipeline);
++   vk->DestroyShaderModule(device, module, alloc);
++   if (result != VK_SUCCESS)
++      return result;
++
++   const VkDescriptorPoolSize sizes[] = {
++      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VIDEOOUT_BUFFERS},
++      {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VIDEOOUT_BUFFERS},
++   };
++   const VkDescriptorPoolCreateInfo pool = {
++      .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
++      .maxSets = VIDEOOUT_BUFFERS,
++      .poolSizeCount = ARRAY_SIZE(sizes),
++      .pPoolSizes = sizes,
++   };
++   return vk->CreateDescriptorPool(device, &pool, alloc, &chain->hdr.pool);
++}
++
++static void
++videoout_convert_finish(struct wsi_videoout_swapchain *chain, const VkAllocationCallbacks *alloc)
++{
++   if (!chain->convert)
++      return;
++   const VkDevice device = chain->base.device;
++   const struct vk_device_dispatch_table *const vk = &vk_device_from_handle(device)->dispatch_table;
++   for (uint32_t i = 0; i < VIDEOOUT_BUFFERS; i++) {
++      vk->DestroyImageView(device, chain->hdr.view[i][0], alloc);
++      vk->DestroyImageView(device, chain->hdr.view[i][1], alloc);
++   }
++   vk->DestroyDescriptorPool(device, chain->hdr.pool, alloc);
++   vk->DestroyPipeline(device, chain->hdr.pipeline, alloc);
++   vk->DestroyPipelineLayout(device, chain->hdr.layout, alloc);
++   vk->DestroyDescriptorSetLayout(device, chain->hdr.set_layout, alloc);
++   vk->DestroySampler(device, chain->hdr.sampler, alloc);
++}
++
++/* Image index's views and descriptor set, once its framebuffer is bound. */
++static VkResult
++videoout_convert_image(struct wsi_videoout_swapchain *chain, const struct wsi_image *image, uint32_t index)
++{
++   const VkDevice device = chain->base.device;
++   const struct vk_device_dispatch_table *const vk = &vk_device_from_handle(device)->dispatch_table;
++   const VkImage images[2] = {image->image, image->blit.image};
++   const VkFormat formats[2] = {chain->base.image_info.create.format, VK_FORMAT_A2B10G10R10_UNORM_PACK32};
++   const VkImageUsageFlags usages[2] = {VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_USAGE_STORAGE_BIT};
++   VkResult result;
++
++   for (unsigned i = 0; i < 2; i++) {
++      const VkImageViewUsageCreateInfo usage = {
++         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
++         .usage = usages[i],
++      };
++      const VkImageViewCreateInfo view = {
++         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
++         .pNext = &usage,
++         .image = images[i],
++         .viewType = VK_IMAGE_VIEW_TYPE_2D,
++         .format = formats[i],
++         .subresourceRange = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .levelCount = 1, .layerCount = 1},
++      };
++      result = vk->CreateImageView(device, &view, &chain->base.alloc, &chain->hdr.view[index][i]);
++      if (result != VK_SUCCESS)
++         return result;
++   }
++
++   const VkDescriptorSetAllocateInfo allocate = {
++      .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
++      .descriptorPool = chain->hdr.pool,
++      .descriptorSetCount = 1,
++      .pSetLayouts = &chain->hdr.set_layout,
++   };
++   result = vk->AllocateDescriptorSets(device, &allocate, &chain->hdr.set[index]);
++   if (result != VK_SUCCESS)
++      return result;
++   const VkDescriptorImageInfo infos[2] = {
++      {chain->hdr.sampler, chain->hdr.view[index][0], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
++      {VK_NULL_HANDLE, chain->hdr.view[index][1], VK_IMAGE_LAYOUT_GENERAL},
++   };
++   const VkWriteDescriptorSet writes[2] = {
++      {
++         .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
++         .dstSet = chain->hdr.set[index],
++         .dstBinding = 0,
++         .descriptorCount = 1,
++         .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
++         .pImageInfo = &infos[0],
++      },
++      {
++         .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
++         .dstSet = chain->hdr.set[index],
++         .dstBinding = 1,
++         .descriptorCount = 1,
++         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
++         .pImageInfo = &infos[1],
++      },
++   };
++   vk->UpdateDescriptorSets(device, 2, writes, 0, NULL);
++   return VK_SUCCESS;
++}
++
++/* The present's conversion of an image into its HDR10 framebuffer, bars and
++ * scaling included, in place of videoout_record_scaled_blit. */
++static void
++videoout_record_convert(const struct wsi_videoout_swapchain *chain, const struct wsi_image *image, uint32_t index,
++                        VkCommandBuffer cmd)
++{
++   const struct wsi_device *wsi = chain->base.wsi;
++   const struct vk_device_dispatch_table *const vk = &vk_device_from_handle(chain->base.device)->dispatch_table;
++   const VkImageSubresourceRange range = {
++      .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
++      .levelCount = 1,
++      .layerCount = 1,
++   };
++   VkImageMemoryBarrier barriers[2] = {
++      {
++         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
++         .srcAccessMask = 0,
++         .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
++         .oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
++         .newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
++         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++         .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++         .image = image->image,
++         .subresourceRange = range,
++      },
++      {
++         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
++         .srcAccessMask = 0,
++         .dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
++         .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
++         .newLayout = VK_IMAGE_LAYOUT_GENERAL,
++         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++         .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++         .image = image->blit.image,
++         .subresourceRange = range,
++      },
++   };
++   /* After what the application submitted before its present: its writes are
++    * available, its layout transition done, but the queue still runs them. */
++   wsi->CmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, NULL,
++                           0, NULL, 2, barriers);
++   vk->CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, chain->hdr.pipeline);
++   vk->CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, chain->hdr.layout, 0, 1, &chain->hdr.set[index], 0,
++                             NULL);
++   vk->CmdPushConstants(cmd, chain->hdr.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(chain->hdr.parameters),
++                        &chain->hdr.parameters);
++   vk->CmdDispatch(cmd, DIV_ROUND_UP(chain->target.width, 8), DIV_ROUND_UP(chain->target.height, 8), 1);
++
++   barriers[0].srcAccessMask = 0;
++   barriers[0].dstAccessMask = 0;
++   barriers[0].oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
++   barriers[0].newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
++   barriers[1].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
++   barriers[1].dstAccessMask = 0;
++   barriers[1].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
++   barriers[1].newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
++   wsi->CmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0,
++                           NULL, 0, NULL, 2, barriers);
++}
++
++/* After a scaled or converted swapchain's image is made: the framebuffer of its index as
+  * the blit's destination (image->blit.image and .memory, which
+  * wsi_destroy_image frees), and the blit recorded for each queue family that
+  * may present. A blit scales only on a graphics queue; a family without one
+@@ -1592,7 +1986,7 @@ static VkResult
+ videoout_finish_create_scaled(const struct wsi_swapchain *wsi_chain, const struct wsi_image_info *info,
+                               struct wsi_image *image)
+ {
+-   const struct wsi_videoout_swapchain *chain = (const struct wsi_videoout_swapchain *)wsi_chain;
++   struct wsi_videoout_swapchain *chain = (struct wsi_videoout_swapchain *)wsi_chain;
+    const struct wsi_device *wsi = wsi_chain->wsi;
+    const uint32_t index = image - chain->images;
+    VkResult result;
+@@ -1615,13 +2009,14 @@ videoout_finish_create_scaled(const struct wsi_swapchain *wsi_chain, const struc
+       .pNext = &scanout,
+       .flags = VK_IMAGE_CREATE_ALIAS_BIT,
+       .imageType = VK_IMAGE_TYPE_2D,
+-      .format = info->create.format,
++      .format = chain->convert ? VK_FORMAT_A2B10G10R10_UNORM_PACK32 : info->create.format,
+       .extent = {chain->target.width, chain->target.height, 1},
+       .mipLevels = 1,
+       .arrayLayers = 1,
+       .samples = VK_SAMPLE_COUNT_1_BIT,
+       .tiling = VK_IMAGE_TILING_OPTIMAL,
+-      .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
++      .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
++               (chain->convert ? VK_IMAGE_USAGE_STORAGE_BIT : 0),
+       .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+       .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+@@ -1635,6 +2030,12 @@ videoout_finish_create_scaled(const struct wsi_swapchain *wsi_chain, const struc
+    if (result != VK_SUCCESS)
+       return result;
+ 
++   if (chain->convert) {
++      result = videoout_convert_image(chain, image, index);
++      if (result != VK_SUCCESS)
++         return result;
++   }
++
+    VkQueueFamilyProperties families[64];
+    uint32_t family_count = ARRAY_SIZE(families);
+    wsi->GetPhysicalDeviceQueueFamilyProperties(wsi->pdevice, &family_count, families);
+@@ -1660,7 +2061,9 @@ videoout_finish_create_scaled(const struct wsi_swapchain *wsi_chain, const struc
+          .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+       };
+       wsi->BeginCommandBuffer(image->blit.cmd_buffers[i], &begin);
+-      if (i < family_count && (families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT))
++      if (chain->convert && i < family_count && (families[i].queueFlags & VK_QUEUE_COMPUTE_BIT))
++         videoout_record_convert(chain, image, index, image->blit.cmd_buffers[i]);
++      else if (!chain->convert && i < family_count && (families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT))
+          videoout_record_scaled_blit(chain, image, image->blit.cmd_buffers[i]);
+       result = wsi->EndCommandBuffer(image->blit.cmd_buffers[i]);
+       if (result != VK_SUCCESS)
+@@ -1674,12 +2077,15 @@ wsi_videoout_configure_image(const struct wsi_swapchain *chain, const VkSwapchai
+                              const struct wsi_videoout_image_params *params, struct wsi_image_info *info)
+ {
+    if (params->scaled) {
+-      /* The application's own images, read by the present's blit. */
++      /* The application's own images, read by the present's blit or
++       * conversion. */
+       VkResult result = wsi_configure_image(chain, pCreateInfo, 0, info);
+       if (result != VK_SUCCESS)
+          return result;
+-      info->create.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+-      info->usage2.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
++      const VkImageUsageFlags read =
++         params->convert ? VK_IMAGE_USAGE_SAMPLED_BIT : VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
++      info->create.usage |= read;
++      info->usage2.usage |= read;
+       info->create_mem = videoout_create_scaled_image_mem;
+       info->finish_create = videoout_finish_create_scaled;
+       return VK_SUCCESS;
+@@ -1890,6 +2296,7 @@ videoout_swapchain_destroy(struct wsi_swapchain *wsi_chain, const VkAllocationCa
+       if (chain->images[i].image != VK_NULL_HANDLE)
+          wsi_destroy_image(&chain->base, &chain->images[i]);
+    }
++   videoout_convert_finish(chain, &chain->base.alloc);
+    wsi_swapchain_finish(&chain->base);
+    vk_free(pAllocator, chain);
+    return VK_SUCCESS;
+@@ -1967,6 +2374,7 @@ videoout_surface_create_swapchain(VkIcdSurfaceBase *icd_surface, VkDevice device
+     * framebuffers of the smallest taken size that holds it. */
+    const VkExtent2D target = wsi_videoout_target_extent(extent);
+    const bool scaled = !wsi_videoout_extent_equal(target, extent);
++   const bool hdr_only = pCreateInfo->imageColorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+ 
+    uint32_t set = 0;
+    /* Three at least, so one can be drawn while one is shown and one waits
+@@ -1986,7 +2394,11 @@ videoout_surface_create_swapchain(VkIcdSurfaceBase *icd_surface, VkDevice device
+    mtx_lock(&out->lock);
+    struct wsi_videoout_swapchain *old =
+       (struct wsi_videoout_swapchain *)wsi_swapchain_from_handle(pCreateInfo->oldSwapchain);
+-   VkResult result = videoout_register_locked(target, &set);
++   VkResult result = videoout_register_locked(target, hdr_only, &set);
++   /* HDR10 buffers take only an HDR10 image as it is. */
++   const bool convert = result == VK_SUCCESS && out->set[set].hdr &&
++                        pCreateInfo->imageColorSpace != VK_COLOR_SPACE_HDR10_ST2084_EXT;
++   const float white_nits = out->white_nits, peak_nits = out->peak_nits;
+    if (result == VK_SUCCESS && !videoout_display_free_locked(old, set * VIDEOOUT_BUFFERS, num_images))
+       result = VK_ERROR_NATIVE_WINDOW_IN_USE_KHR;
+    mtx_unlock(&out->lock);
+@@ -2000,7 +2412,8 @@ videoout_surface_create_swapchain(VkIcdSurfaceBase *icd_surface, VkDevice device
+ 
+    struct wsi_videoout_image_params image_params = {
+       .base.image_type = WSI_IMAGE_TYPE_VIDEOOUT,
+-      .scaled = scaled,
++      .scaled = scaled || convert,
++      .convert = convert,
+    };
+    result = wsi_swapchain_init(wsi_device, &chain->base, device, pCreateInfo, &image_params.base, pAllocator);
+    if (result != VK_SUCCESS) {
+@@ -2027,12 +2440,39 @@ videoout_surface_create_swapchain(VkIcdSurfaceBase *icd_surface, VkDevice device
+               extent.width, extent.height, chain->rect.extent.width, chain->rect.extent.height, chain->rect.offset.x,
+               chain->rect.offset.y, target.width, target.height, set);
+ 
++   if (convert) {
++      chain->convert = true;
++      chain->hdr.parameters = (struct wsi_videoout_hdr_parameters){
++         .offset = {chain->rect.offset.x, chain->rect.offset.y},
++         .extent = {(int32_t)chain->rect.extent.width, (int32_t)chain->rect.extent.height},
++         .white_nits = white_nits,
++         .peak_nits = peak_nits,
++         .kind = pCreateInfo->imageColorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT ? 2
++                 : vk_format_is_srgb(pCreateInfo->imageFormat)                          ? 1
++                                                                                         : 0,
++      };
++      result = videoout_convert_init(chain, &chain->base.alloc);
++      if (result != VK_SUCCESS) {
++         videoout_convert_finish(chain, &chain->base.alloc);
++         wsi_swapchain_finish(&chain->base);
++         vk_free(pAllocator, chain);
++         return result;
++      }
++   }
++   if (out->set[set].hdr)
++      fprintf(stderr, "wsi/videoout: a %ux%u swapchain shows in HDR10, %s\n", extent.width, extent.height,
++              !convert                              ? "the application's own"
++              : chain->hdr.parameters.kind == 2 ? "converted from the application's scRGB"
++              : peak_nits > white_nits             ? "auto HDR"
++                                                    : "converted from SDR");
++
+    for (uint32_t i = 0; i < num_images; i++) {
+       result = wsi_create_image(&chain->base, &chain->base.image_info, &chain->images[i]);
+       if (result != VK_SUCCESS) {
+          /* wsi_create_image destroyed the one that failed. */
+          for (uint32_t j = 0; j < i; j++)
+             wsi_destroy_image(&chain->base, &chain->images[j]);
++         videoout_convert_finish(chain, &chain->base.alloc);
+          wsi_swapchain_finish(&chain->base);
+          vk_free(pAllocator, chain);
+          return result;
+@@ -2046,6 +2486,7 @@ videoout_surface_create_swapchain(VkIcdSurfaceBase *icd_surface, VkDevice device
+       mtx_unlock(&out->lock);
+       for (uint32_t i = 0; i < num_images; i++)
+          wsi_destroy_image(&chain->base, &chain->images[i]);
++      videoout_convert_finish(chain, &chain->base.alloc);
+       wsi_swapchain_finish(&chain->base);
+       vk_free(pAllocator, chain);
+       return VK_ERROR_NATIVE_WINDOW_IN_USE_KHR;
+diff --git a/src/vulkan/wsi/wsi_common_videoout_hdr.comp b/src/vulkan/wsi/wsi_common_videoout_hdr.comp
+new file mode 100644
+index 0000000..172252a
+--- /dev/null
++++ b/src/vulkan/wsi/wsi_common_videoout_hdr.comp
+@@ -0,0 +1,85 @@
++#version 450
++/*
++ * Copyright © 2026 PS5_Mesa contributors
++ *
++ * SPDX-License-Identifier: MIT
++ */
++
++/* An application's image into an HDR10 framebuffer (wsi_common_videoout.c):
++ * BT.2020 primaries, PQ. wsi_common_videoout_hdr_spv.h is this file built by
++ *    glslangValidator -V --target-env vulkan1.1 --vn wsi_videoout_hdr_spv \
++ *       -o wsi_common_videoout_hdr_spv.h wsi_common_videoout_hdr.comp
++ */
++layout(local_size_x = 8, local_size_y = 8) in;
++layout(set = 0, binding = 0) uniform sampler2D source;
++layout(set = 0, binding = 1, rgb10_a2) uniform writeonly image2D framebuffer;
++
++const int KIND_SDR = 0;       /* gamma 2.2 as it is, white at white_nits */
++const int KIND_SDR_LINEAR = 1; /* the same through an sRGB view, which decoded it */
++const int KIND_SCRGB = 2;     /* linear BT.709, 1.0 is 80 nits */
++
++layout(push_constant) uniform Parameters {
++   ivec2 offset;     /* where the image shows in the framebuffer */
++   ivec2 extent;
++   float white_nits;
++   float peak_nits;  /* what SDR white is raised to; white_nits raises nothing */
++   int kind;
++} p;
++
++float
++pq(float nits)
++{
++   float y = pow(clamp(nits / 10000.0, 0.0, 1.0), 0.1593017578125);
++   return pow((0.8359375 + 18.8515625 * y) / (1.0 + 18.6875 * y), 78.84375);
++}
++
++/* The upper half of the SDR range, as the eye sees it, is raised more the
++ * brighter it is; the rest keeps its brightness. All three channels are raised
++ * alike, so no colour shifts. Half of the measure is the largest channel: a
++ * bright pure colour is raised some, but less than white. */
++vec3
++expand(vec3 colour)
++{
++   float luminance = dot(colour, vec3(0.2126, 0.7152, 0.0722));
++   float largest = max(colour.r, max(colour.g, colour.b));
++   float seen = pow(0.5 * (luminance + largest), 1.0 / 2.2);
++   float above = clamp((seen - 0.5) * 2.0, 0.0, 1.0);
++   return colour * (1.0 + (p.peak_nits / p.white_nits - 1.0) * pow(above, 2.5));
++}
++
++void
++main()
++{
++   ivec2 size = imageSize(framebuffer);
++   ivec2 at = ivec2(gl_GlobalInvocationID.xy);
++   if (any(greaterThanEqual(at, size)))
++      return;
++   ivec2 inside = at - p.offset;
++   if (any(lessThan(inside, ivec2(0))) || any(greaterThanEqual(inside, p.extent))) {
++      imageStore(framebuffer, at, vec4(0.0, 0.0, 0.0, 1.0));
++      return;
++   }
++
++   vec3 colour = textureLod(source, (vec2(inside) + 0.5) / vec2(p.extent), 0.0).rgb;
++   vec3 nits;
++   if (p.kind == KIND_SCRGB) {
++      nits = colour * 80.0;
++   } else {
++      if (p.kind == KIND_SDR_LINEAR)
++         colour = mix(1.055 * pow(max(colour, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055, colour * 12.92,
++                      lessThanEqual(colour, vec3(0.0031308)));
++      nits = expand(pow(clamp(colour, 0.0, 1.0), vec3(2.2))) * p.white_nits;
++   }
++
++   /* BT.709 to BT.2020 primaries. */
++   nits = max(vec3(dot(nits, vec3(0.627404, 0.329283, 0.043313)),
++                   dot(nits, vec3(0.069097, 0.919540, 0.011362)),
++                   dot(nits, vec3(0.016391, 0.088013, 0.895595))), vec3(0.0));
++
++   /* Less than one 10-bit step of noise hides the steps of an 8-bit image;
++    * black stays black. */
++   float noise = fract(52.9829189 * fract(dot(vec2(at), vec2(0.06711056, 0.00583715)))) - 0.5;
++   vec3 code = vec3(pq(nits.r), pq(nits.g), pq(nits.b));
++   code += noise / 1023.0 * step(vec3(0.5 / 1023.0), code);
++   imageStore(framebuffer, at, vec4(code, 1.0));
++}
+diff --git a/src/vulkan/wsi/wsi_common_videoout_hdr_spv.h b/src/vulkan/wsi/wsi_common_videoout_hdr_spv.h
+new file mode 100644
+index 0000000..7031341
+--- /dev/null
++++ b/src/vulkan/wsi/wsi_common_videoout_hdr_spv.h
+@@ -0,0 +1,202 @@
++	// 1115.1.0
++	 #pragma once
++const uint32_t wsi_videoout_hdr_spv[] = {
++	0x07230203,0x00010300,0x0008000b,0x00000119,0x00000000,0x00020011,0x00000001,0x00020011,
++	0x00000031,0x00020011,0x00000032,0x0006000b,0x00000001,0x4c534c47,0x6474732e,0x3035342e,
++	0x00000000,0x0003000e,0x00000000,0x00000001,0x0006000f,0x00000005,0x00000004,0x6e69616d,
++	0x00000000,0x0000006c,0x00060010,0x00000004,0x00000011,0x00000008,0x00000008,0x00000001,
++	0x00030003,0x00000002,0x000001c2,0x00040005,0x00000004,0x6e69616d,0x00000000,0x00040005,
++	0x0000000a,0x66287170,0x00003b31,0x00040005,0x00000009,0x7374696e,0x00000000,0x00050005,
++	0x00000010,0x61707865,0x7628646e,0x003b3366,0x00040005,0x0000000f,0x6f6c6f63,0x00007275,
++	0x00030005,0x00000012,0x00000079,0x00050005,0x00000029,0x696d756c,0x636e616e,0x00000065,
++	0x00040005,0x00000030,0x6772616c,0x00747365,0x00040005,0x0000003d,0x6e656573,0x00000000,
++	0x00040005,0x00000045,0x766f6261,0x00000065,0x00050005,0x0000004e,0x61726150,0x6574656d,
++	0x00007372,0x00050006,0x0000004e,0x00000000,0x7366666f,0x00007465,0x00050006,0x0000004e,
++	0x00000001,0x65747865,0x0000746e,0x00060006,0x0000004e,0x00000002,0x74696877,0x696e5f65,
++	0x00007374,0x00060006,0x0000004e,0x00000003,0x6b616570,0x74696e5f,0x00000073,0x00050006,
++	0x0000004e,0x00000004,0x646e696b,0x00000000,0x00030005,0x00000050,0x00000070,0x00040005,
++	0x00000063,0x657a6973,0x00000000,0x00050005,0x00000066,0x6d617266,0x66756265,0x00726566,
++	0x00030005,0x00000069,0x00007461,0x00080005,0x0000006c,0x475f6c67,0x61626f6c,0x766e496c,
++	0x7461636f,0x496e6f69,0x00000044,0x00040005,0x0000007a,0x69736e69,0x00006564,0x00040005,
++	0x00000096,0x6f6c6f63,0x00007275,0x00040005,0x0000009a,0x72756f73,0x00006563,0x00040005,
++	0x000000ae,0x7374696e,0x00000000,0x00040005,0x000000d3,0x61726170,0x0000006d,0x00040005,
++	0x000000ec,0x73696f6e,0x00000065,0x00040005,0x000000f8,0x65646f63,0x00000000,0x00040005,
++	0x000000f9,0x61726170,0x0000006d,0x00040005,0x000000fd,0x61726170,0x0000006d,0x00040005,
++	0x00000101,0x61726170,0x0000006d,0x00030047,0x0000004e,0x00000002,0x00050048,0x0000004e,
++	0x00000000,0x00000023,0x00000000,0x00050048,0x0000004e,0x00000001,0x00000023,0x00000008,
++	0x00050048,0x0000004e,0x00000002,0x00000023,0x00000010,0x00050048,0x0000004e,0x00000003,
++	0x00000023,0x00000014,0x00050048,0x0000004e,0x00000004,0x00000023,0x00000018,0x00030047,
++	0x00000066,0x00000019,0x00040047,0x00000066,0x00000021,0x00000001,0x00040047,0x00000066,
++	0x00000022,0x00000000,0x00040047,0x0000006c,0x0000000b,0x0000001c,0x00040047,0x0000009a,
++	0x00000021,0x00000000,0x00040047,0x0000009a,0x00000022,0x00000000,0x00040047,0x00000118,
++	0x0000000b,0x00000019,0x00020013,0x00000002,0x00030021,0x00000003,0x00000002,0x00030016,
++	0x00000006,0x00000020,0x00040020,0x00000007,0x00000007,0x00000006,0x00040021,0x00000008,
++	0x00000006,0x00000007,0x00040017,0x0000000c,0x00000006,0x00000003,0x00040020,0x0000000d,
++	0x00000007,0x0000000c,0x00040021,0x0000000e,0x0000000c,0x0000000d,0x0004002b,0x00000006,
++	0x00000014,0x461c4000,0x0004002b,0x00000006,0x00000016,0x00000000,0x0004002b,0x00000006,
++	0x00000017,0x3f800000,0x0004002b,0x00000006,0x00000019,0x3e232000,0x0004002b,0x00000006,
++	0x0000001b,0x3f560000,0x0004002b,0x00000006,0x0000001c,0x4196d000,0x0004002b,0x00000006,
++	0x00000020,0x41958000,0x0004002b,0x00000006,0x00000025,0x429db000,0x0004002b,0x00000006,
++	0x0000002b,0x3e59b3d0,0x0004002b,0x00000006,0x0000002c,0x3f371759,0x0004002b,0x00000006,
++	0x0000002d,0x3d93dd98,0x0006002c,0x0000000c,0x0000002e,0x0000002b,0x0000002c,0x0000002d,
++	0x00040015,0x00000031,0x00000020,0x00000000,0x0004002b,0x00000031,0x00000032,0x00000000,
++	0x0004002b,0x00000031,0x00000035,0x00000001,0x0004002b,0x00000031,0x00000038,0x00000002,
++	0x0004002b,0x00000006,0x0000003e,0x3f000000,0x0004002b,0x00000006,0x00000043,0x3ee8ba2f,
++	0x0004002b,0x00000006,0x00000048,0x40000000,0x00040015,0x0000004c,0x00000020,0x00000001,
++	0x00040017,0x0000004d,0x0000004c,0x00000002,0x0007001e,0x0000004e,0x0000004d,0x0000004d,
++	0x00000006,0x00000006,0x0000004c,0x00040020,0x0000004f,0x00000009,0x0000004e,0x0004003b,
++	0x0000004f,0x00000050,0x00000009,0x0004002b,0x0000004c,0x00000051,0x00000003,0x00040020,
++	0x00000052,0x00000009,0x00000006,0x0004002b,0x0000004c,0x00000055,0x00000002,0x0004002b,
++	0x00000006,0x0000005b,0x40200000,0x00040020,0x00000062,0x00000007,0x0000004d,0x00090019,
++	0x00000064,0x00000006,0x00000001,0x00000000,0x00000000,0x00000000,0x00000002,0x0000000b,
++	0x00040020,0x00000065,0x00000000,0x00000064,0x0004003b,0x00000065,0x00000066,0x00000000,
++	0x00040017,0x0000006a,0x00000031,0x00000003,0x00040020,0x0000006b,0x00000001,0x0000006a,
++	0x0004003b,0x0000006b,0x0000006c,0x00000001,0x00040017,0x0000006d,0x00000031,0x00000002,
++	0x00020014,0x00000073,0x00040017,0x00000074,0x00000073,0x00000002,0x0004002b,0x0000004c,
++	0x0000007c,0x00000000,0x00040020,0x0000007d,0x00000009,0x0000004d,0x0005002c,0x0000004d,
++	0x00000082,0x0000007c,0x0000007c,0x0004002b,0x0000004c,0x00000089,0x00000001,0x00040017,
++	0x00000093,0x00000006,0x00000004,0x0007002c,0x00000093,0x00000094,0x00000016,0x00000016,
++	0x00000016,0x00000017,0x00090019,0x00000097,0x00000006,0x00000001,0x00000000,0x00000000,
++	0x00000000,0x00000001,0x00000000,0x0003001b,0x00000098,0x00000097,0x00040020,0x00000099,
++	0x00000000,0x00000098,0x0004003b,0x00000099,0x0000009a,0x00000000,0x00040017,0x0000009d,
++	0x00000006,0x00000002,0x0004002b,0x0000004c,0x000000a7,0x00000004,0x00040020,0x000000a8,
++	0x00000009,0x0000004c,0x0004002b,0x00000006,0x000000b0,0x42a00000,0x0004002b,0x00000006,
++	0x000000b8,0x3f870a3d,0x0006002c,0x0000000c,0x000000ba,0x00000016,0x00000016,0x00000016,
++	0x0004002b,0x00000006,0x000000bc,0x3ed55555,0x0006002c,0x0000000c,0x000000bd,0x000000bc,
++	0x000000bc,0x000000bc,0x0004002b,0x00000006,0x000000c0,0x3d6147ae,0x0004002b,0x00000006,
++	0x000000c4,0x414eb852,0x0004002b,0x00000006,0x000000c7,0x3b4d2e1c,0x0006002c,0x0000000c,
++	0x000000c8,0x000000c7,0x000000c7,0x000000c7,0x00040017,0x000000c9,0x00000073,0x00000003,
++	0x0004002b,0x00000006,0x000000d0,0x400ccccd,0x0006002c,0x0000000c,0x000000d1,0x000000d0,
++	0x000000d0,0x000000d0,0x0004002b,0x00000006,0x000000d9,0x3f209d8c,0x0004002b,0x00000006,
++	0x000000da,0x3ea897c8,0x0004002b,0x00000006,0x000000db,0x3d3168f9,0x0006002c,0x0000000c,
++	0x000000dc,0x000000d9,0x000000da,0x000000db,0x0004002b,0x00000006,0x000000df,0x3d8d82ba,
++	0x0004002b,0x00000006,0x000000e0,0x3f6b66f9,0x0004002b,0x00000006,0x000000e1,0x3c3a27af,
++	0x0006002c,0x0000000c,0x000000e2,0x000000df,0x000000e0,0x000000e1,0x0004002b,0x00000006,
++	0x000000e5,0x3c86466b,0x0004002b,0x00000006,0x000000e6,0x3db44029,0x0004002b,0x00000006,
++	0x000000e7,0x3f6545b7,0x0006002c,0x0000000c,0x000000e8,0x000000e5,0x000000e6,0x000000e7,
++	0x0004002b,0x00000006,0x000000ed,0x4253ee82,0x0004002b,0x00000006,0x000000f0,0x3d897143,
++	0x0004002b,0x00000006,0x000000f1,0x3bbf4590,0x0005002c,0x0000009d,0x000000f2,0x000000f0,
++	0x000000f1,0x0004002b,0x00000006,0x00000107,0x447fc000,0x0004002b,0x00000006,0x00000109,
++	0x3a002008,0x0006002c,0x0000000c,0x0000010a,0x00000109,0x00000109,0x00000109,0x0004002b,
++	0x00000031,0x00000117,0x00000008,0x0006002c,0x0000006a,0x00000118,0x00000117,0x00000117,
++	0x00000035,0x00050036,0x00000002,0x00000004,0x00000000,0x00000003,0x000200f8,0x00000005,
++	0x0004003b,0x00000062,0x00000063,0x00000007,0x0004003b,0x00000062,0x00000069,0x00000007,
++	0x0004003b,0x00000062,0x0000007a,0x00000007,0x0004003b,0x0000000d,0x00000096,0x00000007,
++	0x0004003b,0x0000000d,0x000000ae,0x00000007,0x0004003b,0x0000000d,0x000000d3,0x00000007,
++	0x0004003b,0x00000007,0x000000ec,0x00000007,0x0004003b,0x0000000d,0x000000f8,0x00000007,
++	0x0004003b,0x00000007,0x000000f9,0x00000007,0x0004003b,0x00000007,0x000000fd,0x00000007,
++	0x0004003b,0x00000007,0x00000101,0x00000007,0x0004003d,0x00000064,0x00000067,0x00000066,
++	0x00040068,0x0000004d,0x00000068,0x00000067,0x0003003e,0x00000063,0x00000068,0x0004003d,
++	0x0000006a,0x0000006e,0x0000006c,0x0007004f,0x0000006d,0x0000006f,0x0000006e,0x0000006e,
++	0x00000000,0x00000001,0x0004007c,0x0000004d,0x00000070,0x0000006f,0x0003003e,0x00000069,
++	0x00000070,0x0004003d,0x0000004d,0x00000071,0x00000069,0x0004003d,0x0000004d,0x00000072,
++	0x00000063,0x000500af,0x00000074,0x00000075,0x00000071,0x00000072,0x0004009a,0x00000073,
++	0x00000076,0x00000075,0x000300f7,0x00000078,0x00000000,0x000400fa,0x00000076,0x00000077,
++	0x00000078,0x000200f8,0x00000077,0x000100fd,0x000200f8,0x00000078,0x0004003d,0x0000004d,
++	0x0000007b,0x00000069,0x00050041,0x0000007d,0x0000007e,0x00000050,0x0000007c,0x0004003d,
++	0x0000004d,0x0000007f,0x0000007e,0x00050082,0x0000004d,0x00000080,0x0000007b,0x0000007f,
++	0x0003003e,0x0000007a,0x00000080,0x0004003d,0x0000004d,0x00000081,0x0000007a,0x000500b1,
++	0x00000074,0x00000083,0x00000081,0x00000082,0x0004009a,0x00000073,0x00000084,0x00000083,
++	0x000400a8,0x00000073,0x00000085,0x00000084,0x000300f7,0x00000087,0x00000000,0x000400fa,
++	0x00000085,0x00000086,0x00000087,0x000200f8,0x00000086,0x0004003d,0x0000004d,0x00000088,
++	0x0000007a,0x00050041,0x0000007d,0x0000008a,0x00000050,0x00000089,0x0004003d,0x0000004d,
++	0x0000008b,0x0000008a,0x000500af,0x00000074,0x0000008c,0x00000088,0x0000008b,0x0004009a,
++	0x00000073,0x0000008d,0x0000008c,0x000200f9,0x00000087,0x000200f8,0x00000087,0x000700f5,
++	0x00000073,0x0000008e,0x00000084,0x00000078,0x0000008d,0x00000086,0x000300f7,0x00000090,
++	0x00000000,0x000400fa,0x0000008e,0x0000008f,0x00000090,0x000200f8,0x0000008f,0x0004003d,
++	0x00000064,0x00000091,0x00000066,0x0004003d,0x0000004d,0x00000092,0x00000069,0x00040063,
++	0x00000091,0x00000092,0x00000094,0x000100fd,0x000200f8,0x00000090,0x0004003d,0x00000098,
++	0x0000009b,0x0000009a,0x0004003d,0x0000004d,0x0000009c,0x0000007a,0x0004006f,0x0000009d,
++	0x0000009e,0x0000009c,0x00050050,0x0000009d,0x0000009f,0x0000003e,0x0000003e,0x00050081,
++	0x0000009d,0x000000a0,0x0000009e,0x0000009f,0x00050041,0x0000007d,0x000000a1,0x00000050,
++	0x00000089,0x0004003d,0x0000004d,0x000000a2,0x000000a1,0x0004006f,0x0000009d,0x000000a3,
++	0x000000a2,0x00050088,0x0000009d,0x000000a4,0x000000a0,0x000000a3,0x00070058,0x00000093,
++	0x000000a5,0x0000009b,0x000000a4,0x00000002,0x00000016,0x0008004f,0x0000000c,0x000000a6,
++	0x000000a5,0x000000a5,0x00000000,0x00000001,0x00000002,0x0003003e,0x00000096,0x000000a6,
++	0x00050041,0x000000a8,0x000000a9,0x00000050,0x000000a7,0x0004003d,0x0000004c,0x000000aa,
++	0x000000a9,0x000500aa,0x00000073,0x000000ab,0x000000aa,0x00000055,0x000300f7,0x000000ad,
++	0x00000000,0x000400fa,0x000000ab,0x000000ac,0x000000b2,0x000200f8,0x000000ac,0x0004003d,
++	0x0000000c,0x000000af,0x00000096,0x0005008e,0x0000000c,0x000000b1,0x000000af,0x000000b0,
++	0x0003003e,0x000000ae,0x000000b1,0x000200f9,0x000000ad,0x000200f8,0x000000b2,0x00050041,
++	0x000000a8,0x000000b3,0x00000050,0x000000a7,0x0004003d,0x0000004c,0x000000b4,0x000000b3,
++	0x000500aa,0x00000073,0x000000b5,0x000000b4,0x00000089,0x000300f7,0x000000b7,0x00000000,
++	0x000400fa,0x000000b5,0x000000b6,0x000000b7,0x000200f8,0x000000b6,0x0004003d,0x0000000c,
++	0x000000b9,0x00000096,0x0007000c,0x0000000c,0x000000bb,0x00000001,0x00000028,0x000000b9,
++	0x000000ba,0x0007000c,0x0000000c,0x000000be,0x00000001,0x0000001a,0x000000bb,0x000000bd,
++	0x0005008e,0x0000000c,0x000000bf,0x000000be,0x000000b8,0x00060050,0x0000000c,0x000000c1,
++	0x000000c0,0x000000c0,0x000000c0,0x00050083,0x0000000c,0x000000c2,0x000000bf,0x000000c1,
++	0x0004003d,0x0000000c,0x000000c3,0x00000096,0x0005008e,0x0000000c,0x000000c5,0x000000c3,
++	0x000000c4,0x0004003d,0x0000000c,0x000000c6,0x00000096,0x000500bc,0x000000c9,0x000000ca,
++	0x000000c6,0x000000c8,0x000600a9,0x0000000c,0x000000cb,0x000000ca,0x000000c5,0x000000c2,
++	0x0003003e,0x00000096,0x000000cb,0x000200f9,0x000000b7,0x000200f8,0x000000b7,0x0004003d,
++	0x0000000c,0x000000cc,0x00000096,0x00060050,0x0000000c,0x000000cd,0x00000016,0x00000016,
++	0x00000016,0x00060050,0x0000000c,0x000000ce,0x00000017,0x00000017,0x00000017,0x0008000c,
++	0x0000000c,0x000000cf,0x00000001,0x0000002b,0x000000cc,0x000000cd,0x000000ce,0x0007000c,
++	0x0000000c,0x000000d2,0x00000001,0x0000001a,0x000000cf,0x000000d1,0x0003003e,0x000000d3,
++	0x000000d2,0x00050039,0x0000000c,0x000000d4,0x00000010,0x000000d3,0x00050041,0x00000052,
++	0x000000d5,0x00000050,0x00000055,0x0004003d,0x00000006,0x000000d6,0x000000d5,0x0005008e,
++	0x0000000c,0x000000d7,0x000000d4,0x000000d6,0x0003003e,0x000000ae,0x000000d7,0x000200f9,
++	0x000000ad,0x000200f8,0x000000ad,0x0004003d,0x0000000c,0x000000d8,0x000000ae,0x00050094,
++	0x00000006,0x000000dd,0x000000d8,0x000000dc,0x0004003d,0x0000000c,0x000000de,0x000000ae,
++	0x00050094,0x00000006,0x000000e3,0x000000de,0x000000e2,0x0004003d,0x0000000c,0x000000e4,
++	0x000000ae,0x00050094,0x00000006,0x000000e9,0x000000e4,0x000000e8,0x00060050,0x0000000c,
++	0x000000ea,0x000000dd,0x000000e3,0x000000e9,0x0007000c,0x0000000c,0x000000eb,0x00000001,
++	0x00000028,0x000000ea,0x000000ba,0x0003003e,0x000000ae,0x000000eb,0x0004003d,0x0000004d,
++	0x000000ee,0x00000069,0x0004006f,0x0000009d,0x000000ef,0x000000ee,0x00050094,0x00000006,
++	0x000000f3,0x000000ef,0x000000f2,0x0006000c,0x00000006,0x000000f4,0x00000001,0x0000000a,
++	0x000000f3,0x00050085,0x00000006,0x000000f5,0x000000ed,0x000000f4,0x0006000c,0x00000006,
++	0x000000f6,0x00000001,0x0000000a,0x000000f5,0x00050083,0x00000006,0x000000f7,0x000000f6,
++	0x0000003e,0x0003003e,0x000000ec,0x000000f7,0x00050041,0x00000007,0x000000fa,0x000000ae,
++	0x00000032,0x0004003d,0x00000006,0x000000fb,0x000000fa,0x0003003e,0x000000f9,0x000000fb,
++	0x00050039,0x00000006,0x000000fc,0x0000000a,0x000000f9,0x00050041,0x00000007,0x000000fe,
++	0x000000ae,0x00000035,0x0004003d,0x00000006,0x000000ff,0x000000fe,0x0003003e,0x000000fd,
++	0x000000ff,0x00050039,0x00000006,0x00000100,0x0000000a,0x000000fd,0x00050041,0x00000007,
++	0x00000102,0x000000ae,0x00000038,0x0004003d,0x00000006,0x00000103,0x00000102,0x0003003e,
++	0x00000101,0x00000103,0x00050039,0x00000006,0x00000104,0x0000000a,0x00000101,0x00060050,
++	0x0000000c,0x00000105,0x000000fc,0x00000100,0x00000104,0x0003003e,0x000000f8,0x00000105,
++	0x0004003d,0x00000006,0x00000106,0x000000ec,0x00050088,0x00000006,0x00000108,0x00000106,
++	0x00000107,0x0004003d,0x0000000c,0x0000010b,0x000000f8,0x0007000c,0x0000000c,0x0000010c,
++	0x00000001,0x00000030,0x0000010a,0x0000010b,0x0005008e,0x0000000c,0x0000010d,0x0000010c,
++	0x00000108,0x0004003d,0x0000000c,0x0000010e,0x000000f8,0x00050081,0x0000000c,0x0000010f,
++	0x0000010e,0x0000010d,0x0003003e,0x000000f8,0x0000010f,0x0004003d,0x00000064,0x00000110,
++	0x00000066,0x0004003d,0x0000004d,0x00000111,0x00000069,0x0004003d,0x0000000c,0x00000112,
++	0x000000f8,0x00050051,0x00000006,0x00000113,0x00000112,0x00000000,0x00050051,0x00000006,
++	0x00000114,0x00000112,0x00000001,0x00050051,0x00000006,0x00000115,0x00000112,0x00000002,
++	0x00070050,0x00000093,0x00000116,0x00000113,0x00000114,0x00000115,0x00000017,0x00040063,
++	0x00000110,0x00000111,0x00000116,0x000100fd,0x00010038,0x00050036,0x00000006,0x0000000a,
++	0x00000000,0x00000008,0x00030037,0x00000007,0x00000009,0x000200f8,0x0000000b,0x0004003b,
++	0x00000007,0x00000012,0x00000007,0x0004003d,0x00000006,0x00000013,0x00000009,0x00050088,
++	0x00000006,0x00000015,0x00000013,0x00000014,0x0008000c,0x00000006,0x00000018,0x00000001,
++	0x0000002b,0x00000015,0x00000016,0x00000017,0x0007000c,0x00000006,0x0000001a,0x00000001,
++	0x0000001a,0x00000018,0x00000019,0x0003003e,0x00000012,0x0000001a,0x0004003d,0x00000006,
++	0x0000001d,0x00000012,0x00050085,0x00000006,0x0000001e,0x0000001c,0x0000001d,0x00050081,
++	0x00000006,0x0000001f,0x0000001b,0x0000001e,0x0004003d,0x00000006,0x00000021,0x00000012,
++	0x00050085,0x00000006,0x00000022,0x00000020,0x00000021,0x00050081,0x00000006,0x00000023,
++	0x00000017,0x00000022,0x00050088,0x00000006,0x00000024,0x0000001f,0x00000023,0x0007000c,
++	0x00000006,0x00000026,0x00000001,0x0000001a,0x00000024,0x00000025,0x000200fe,0x00000026,
++	0x00010038,0x00050036,0x0000000c,0x00000010,0x00000000,0x0000000e,0x00030037,0x0000000d,
++	0x0000000f,0x000200f8,0x00000011,0x0004003b,0x00000007,0x00000029,0x00000007,0x0004003b,
++	0x00000007,0x00000030,0x00000007,0x0004003b,0x00000007,0x0000003d,0x00000007,0x0004003b,
++	0x00000007,0x00000045,0x00000007,0x0004003d,0x0000000c,0x0000002a,0x0000000f,0x00050094,
++	0x00000006,0x0000002f,0x0000002a,0x0000002e,0x0003003e,0x00000029,0x0000002f,0x00050041,
++	0x00000007,0x00000033,0x0000000f,0x00000032,0x0004003d,0x00000006,0x00000034,0x00000033,
++	0x00050041,0x00000007,0x00000036,0x0000000f,0x00000035,0x0004003d,0x00000006,0x00000037,
++	0x00000036,0x00050041,0x00000007,0x00000039,0x0000000f,0x00000038,0x0004003d,0x00000006,
++	0x0000003a,0x00000039,0x0007000c,0x00000006,0x0000003b,0x00000001,0x00000028,0x00000037,
++	0x0000003a,0x0007000c,0x00000006,0x0000003c,0x00000001,0x00000028,0x00000034,0x0000003b,
++	0x0003003e,0x00000030,0x0000003c,0x0004003d,0x00000006,0x0000003f,0x00000029,0x0004003d,
++	0x00000006,0x00000040,0x00000030,0x00050081,0x00000006,0x00000041,0x0000003f,0x00000040,
++	0x00050085,0x00000006,0x00000042,0x0000003e,0x00000041,0x0007000c,0x00000006,0x00000044,
++	0x00000001,0x0000001a,0x00000042,0x00000043,0x0003003e,0x0000003d,0x00000044,0x0004003d,
++	0x00000006,0x00000046,0x0000003d,0x00050083,0x00000006,0x00000047,0x00000046,0x0000003e,
++	0x00050085,0x00000006,0x00000049,0x00000047,0x00000048,0x0008000c,0x00000006,0x0000004a,
++	0x00000001,0x0000002b,0x00000049,0x00000016,0x00000017,0x0003003e,0x00000045,0x0000004a,
++	0x0004003d,0x0000000c,0x0000004b,0x0000000f,0x00050041,0x00000052,0x00000053,0x00000050,
++	0x00000051,0x0004003d,0x00000006,0x00000054,0x00000053,0x00050041,0x00000052,0x00000056,
++	0x00000050,0x00000055,0x0004003d,0x00000006,0x00000057,0x00000056,0x00050088,0x00000006,
++	0x00000058,0x00000054,0x00000057,0x00050083,0x00000006,0x00000059,0x00000058,0x00000017,
++	0x0004003d,0x00000006,0x0000005a,0x00000045,0x0007000c,0x00000006,0x0000005c,0x00000001,
++	0x0000001a,0x0000005a,0x0000005b,0x00050085,0x00000006,0x0000005d,0x00000059,0x0000005c,
++	0x00050081,0x00000006,0x0000005e,0x00000017,0x0000005d,0x0005008e,0x0000000c,0x0000005f,
++	0x0000004b,0x0000005e,0x000200fe,0x0000005f,0x00010038
++};
 -- 
 2.43.0
 
