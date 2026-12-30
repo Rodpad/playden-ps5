@@ -86,8 +86,11 @@ static int32_t original_execute(Context *context, void *list, const XessExecute 
   void *const own = original_context(context);
   if (!own) return XESS_ERROR_CANT_LOAD_LIBRARY;
   if (!context->original_ready) {
+    /* XeSS takes a picture of its mode's size or larger: with the player's scales only this mode takes them all. */
+    XessInit init = context->init;
+    if (pssr_scales_set(player_scales())) init.quality = XESS_ULTRA_PERFORMANCE;
     const int32_t result =
-        ORIGINAL("xessD3D12Init", (void *, const XessInit *), (own, &context->init), XESS_ERROR_CANT_LOAD_LIBRARY);
+        ORIGINAL("xessD3D12Init", (void *, const XessInit *), (own, &init), XESS_ERROR_CANT_LOAD_LIBRARY);
     if (result < 0) return result;
     context->original_ready = true;
   }
@@ -197,7 +200,7 @@ __declspec(dllexport) int32_t xessD3D12Init(void *handle, const XessInit *init) 
   if (!context->pssr) context->pssr = pssr_device_open(context->d3d12_device, init->output.x, init->output.y);
   if (!context->pssr) context->use_original = true;
   XessSize render = {0, 0};
-  xess_render_resolution(init->quality, context->legacy, init->output, &render);
+  xess_render_resolution(player_scales(), init->quality, context->legacy, init->output, &render);
   fsr_log("XeSS context, mode %d, %ux%u to %ux%u, flags 0x%x", init->quality, render.x, render.y, init->output.x,
           init->output.y, (unsigned)init->flags);
   LeaveCriticalSection(&context->lock);
@@ -265,7 +268,7 @@ __declspec(dllexport) int32_t xessGetOptimalInputResolution(void *handle, const 
          (handle, output, quality, optimal, least, most));
   XessSize render;
   if (!output || !optimal || !least || !most ||
-      !xess_render_resolution(quality, ((Context *)handle)->legacy, *output, &render))
+      !xess_render_resolution(player_scales(), quality, ((Context *)handle)->legacy, *output, &render))
     return XESS_ERROR_INVALID_ARGUMENT;
   *optimal = *least = render;
   *most = *output;
@@ -277,7 +280,7 @@ __declspec(dllexport) int32_t xessGetInputResolution(void *handle, const XessSiz
   OTHERS(handle, "xessGetInputResolution", (void *, const XessSize *, int32_t, XessSize *),
          (handle, output, quality, input));
   XessSize render;
-  if (!output || !input || !xess_render_resolution(quality, ((Context *)handle)->legacy, *output, &render))
+  if (!output || !input || !xess_render_resolution(player_scales(), quality, ((Context *)handle)->legacy, *output, &render))
     return XESS_ERROR_INVALID_ARGUMENT;
   *input = render;
   return XESS_OK;

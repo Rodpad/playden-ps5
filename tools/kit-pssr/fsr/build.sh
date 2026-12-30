@@ -17,13 +17,13 @@ mkdir -p "$out" "$work/include"
 # Only Vulkan's own: the host's other headers are not for Windows.
 cp -r "$headers/vulkan" "$headers/vk_video" "$work/include/"
 
-for unit in upscaler xess dx12 original pssr_map xess_map; do
+for unit in upscaler xess dx12 original pssr_map pssr_scale xess_map; do
     "$cc" -std=gnu11 -O2 -Wall -Wextra -Werror -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0a00 -isystem "$work/include" \
         -c "$here/$unit.c" -o "$work/$unit.o"
 done
 for name in amd_fidelityfx_dx12 amd_fidelityfx_loader_dx12 amd_fidelityfx_upscaler_dx12 libxess; do
-    exports=amd_fidelityfx units=(upscaler dx12 original pssr_map) needs=()
-    if [[ $name == libxess ]]; then exports=libxess units=(xess dx12 original pssr_map xess_map) needs=(-lversion); fi
+    exports=amd_fidelityfx units=(upscaler dx12 original pssr_map pssr_scale) needs=()
+    if [[ $name == libxess ]]; then exports=libxess units=(xess dx12 original pssr_map pssr_scale xess_map) needs=(-lversion); fi
     objects=("${units[@]/#/$work/}")
     { echo "LIBRARY $name.dll"; cat "$here/$exports.def"; } > "$work/$name.def"
     # Sections as Wine's built-in libraries have them: mapped from the file as they are. No time and no

@@ -1243,6 +1243,10 @@ inline constexpr const char* kKitAmdAgs = "wine-amd-ags";
 inline constexpr const char* kKitFsrPssr = "fsr-pssr";
 // Whether the settings have the game's FSR and XeSS answered with PSSR.
 bool UsesFsrPssr(const EffectiveSettings& settings);
+// The player's scales in place of the game's quality modes, as the runtime's libraries read them from this variable
+// ([debug] env): "all:2.5" for Fixed scaling, else a list like "p:3.0,q:1.7". Empty where the game's own stay.
+inline constexpr const char* kPssrScaleVariable = "PW_PSSR_SCALE";
+std::string PssrScaleValue(const EffectiveSettings& settings);
 const std::vector<std::string>& SettingsKitCapabilityNames();
 
 // Settings gates from a verified kit's capabilities. bottle_access: the adapter can edit the

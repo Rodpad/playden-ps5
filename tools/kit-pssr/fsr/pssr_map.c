@@ -15,9 +15,23 @@ float pssr_quality_ratio(uint32_t quality) {
   }
 }
 
-bool pssr_render_resolution(uint32_t quality, uint32_t display_width, uint32_t display_height, uint32_t *width,
-                            uint32_t *height) {
-  const float ratio = pssr_quality_ratio(quality);
+float pssr_mode_ratio(const PssrScales *scales, uint32_t quality) {
+  static const PssrPreset presets[] = {PSSR_NATIVE, PSSR_QUALITY, PSSR_BALANCED, PSSR_PERFORMANCE,
+                                       PSSR_ULTRA_PERFORMANCE};
+  return quality < sizeof(presets) / sizeof(presets[0]) ?
+      pssr_scale(scales, presets[quality], pssr_quality_ratio(quality)) : 0.0f;
+}
+
+float pssr_ratio_answer(const PssrScales *scales, uint32_t quality) {
+  const float ratio = pssr_mode_ratio(scales, quality);
+  if (!scales || scales->fixed == 0.0f) return ratio;
+  if (quality == 0) return 1.0f;
+  return quality == 4 ? ratio * 1.0001f : ratio;
+}
+
+bool pssr_render_resolution(const PssrScales *scales, uint32_t quality, uint32_t display_width, uint32_t display_height,
+                            uint32_t *width, uint32_t *height) {
+  const float ratio = pssr_mode_ratio(scales, quality);
   if (ratio == 0.0f) return false;
   *width = (uint32_t)((float)display_width / ratio);
   *height = (uint32_t)((float)display_height / ratio);

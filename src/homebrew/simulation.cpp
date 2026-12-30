@@ -19920,6 +19920,11 @@ bool Simulation::game_settings_row_shown(const rt::SettingDefinition& definition
         rt::EffectiveSettings values;
         if (!EffectiveSettingsFor(game, &values) || values.values["steam_features"].value != "online") return false;
     }
+    // The scales for PSSR only for a game that uses it.
+    if (definition.id.rfind("pssr_scale", 0) == 0) {
+        rt::EffectiveSettings values;
+        if (!EffectiveSettingsFor(game, &values) || !rt::UsesFsrPssr(values)) return false;
+    }
     // Epic sign-in only for an Epic game.
     if (definition.id == "epic_sign_in" && game.store != Store::kEpic) return false;
     // Ubisoft Connect only for a game with its loader, or one the player or a recipe already set it for.

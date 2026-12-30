@@ -18,6 +18,18 @@ For a 4K picture the modes draw at:
 
 A game with an older XeSS keeps the resolutions that one has. Not every game offers every mode.
 
+With PSSR on, more rows below it change the scaling. The scale divides the output's width and height: 3× draws at
+1280×720 for a 4K picture.
+
+- **Scaling: Performance** and the rows for the other modes: what the mode with that name uses in this game, in FSR and
+  in XeSS. Keep Ultra Performance the largest: Unreal Engine games turn FSR off for a mode that goes beyond it.
+- **Fixed scaling:** one scale for every mode, whatever is chosen in the game. It goes before the other rows. FSR's native
+  mode (Native AA) can stay native, because Unreal Engine games don't ask for its scale.
+
+Both work in games that ask the FSR or XeSS library for the size to draw at, as Unreal Engine's plugins do. A game that
+has the sizes built in keeps its own. The game's log shows each answer and the size of the first frame:
+`the game asks for the scale of FSR mode 3: 3` and `first frame: 1280x720 to 3840x2160`.
+
 The next Play sets up the game's PS5 title again, because PSSR only runs in a title made for PS5 Pro. The game, its
 settings and its saves stay; the play time the PS5 counts for it starts from zero. Setting the row back does the same.
 
@@ -61,5 +73,9 @@ is the same with and without the network, it didn't find it, and PSSR stays off.
 
 A crash inside PSSR doesn't take the game down: Wine ends the call, the library tells the driver to give PSSR up for the
 rest of the run, and the frame goes to the game's own FSR or XeSS.
+
+The player's scales go to the libraries in `PW_PSSR_SCALE` ([debug] env): `all:2.5` for the fixed one, or a list like
+`p:3.0,q:1.7` (`up`, `p`, `b`, `q`, `uq`, `uqp`; `fsr/pssr_scale.h`). The game's own library, when it takes over with these
+set, runs XeSS in its Ultra Performance mode, the only one that takes every size.
 
 `make_kit.py` puts them into a released kit. The kit it makes from 0.52 is the one `dependencies.lock.json` names.

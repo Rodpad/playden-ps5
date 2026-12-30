@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
 
 #define CHECK(condition) do { if (!(condition)) { \
   std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #condition); \
@@ -44,13 +45,13 @@ void Xess() {
       {1281, 721, XESS_QUALITY, {754, 425}, {854, 481}}};
   XessSize size{7, 7};
   for (const auto& mode : modes) {
-    CHECK(xess_render_resolution(mode.mode, false, {mode.width, mode.height}, &size));
+    CHECK(xess_render_resolution(nullptr, mode.mode, false, {mode.width, mode.height}, &size));
     CHECK(size.x == mode.now.x && size.y == mode.now.y);
-    CHECK(xess_render_resolution(mode.mode, true, {mode.width, mode.height}, &size));
+    CHECK(xess_render_resolution(nullptr, mode.mode, true, {mode.width, mode.height}, &size));
     CHECK(size.x == mode.legacy.x && size.y == mode.legacy.y);
   }
   size = {7, 7};
-  CHECK(!xess_render_resolution(99, false, {3840, 2160}, &size) && !xess_render_resolution(107, false, {3840, 2160}, &size));
+  CHECK(!xess_render_resolution(nullptr, 99, false, {3840, 2160}, &size) && !xess_render_resolution(nullptr, 107, false, {3840, 2160}, &size));
   CHECK(size.x == 7);
 
   XessInit init{};
@@ -101,6 +102,47 @@ void Xess() {
   execute.output_base = {0, 8};
   CHECK(!map());
 }
+
+// PW_PSSR_SCALE: a scale for each mode, or one for them all.
+void Scales() {
+  PssrScales scales;
+  for (const char* bad : {"", "3", "p", "p:", "p:0.9", "p:3.1", "p:-2", "p:2..5", "x:2", "p:2,", ",p:2", "p:2;q:1.5", "p:2 ",
+                          "all:nan", "p:000000002"}) {
+    CHECK(!pssr_scales_parse(bad, &scales) && !pssr_scales_set(&scales));
+  }
+  std::uint32_t width = 0, height = 0;
+  XessSize size{};
+  // Performance at three times: 720p for a 4K picture, in FSR and in XeSS, new or old. The other modes keep theirs.
+  CHECK(pssr_scales_parse("p:3.0,uq:1.25", &scales) && pssr_scales_set(&scales));
+  CHECK(pssr_ratio_answer(&scales, 3) == 3.0f && pssr_ratio_answer(&scales, 1) == 1.5f && pssr_ratio_answer(&scales, 4) == 3.0f);
+  CHECK(pssr_ratio_answer(&scales, 0) == 1.0f && pssr_ratio_answer(&scales, 5) == 0.0f);
+  CHECK(pssr_render_resolution(&scales, 3, 3840, 2160, &width, &height) && width == 1280 && height == 720);
+  CHECK(pssr_render_resolution(&scales, 2, 3840, 2160, &width, &height) && width == 2258);
+  for (const bool legacy : {false, true})
+    CHECK(xess_render_resolution(&scales, XESS_PERFORMANCE, legacy, {3840, 2160}, &size) && size.x == 1280 && size.y == 720);
+  CHECK(xess_render_resolution(&scales, XESS_ULTRA_QUALITY, false, {3840, 2160}, &size) && size.x == 3072 && size.y == 1728);
+  CHECK(xess_render_resolution(&scales, XESS_QUALITY, false, {3840, 2160}, &size) && size.x == 2259);
+  CHECK(xess_render_resolution(&scales, XESS_NATIVE, false, {3840, 2160}, &size) && size.x == 3840);
+  // Every mode has its own name.
+  CHECK(pssr_scales_parse("up:2.5,p:2.25,b:2,q:1.7,uq:1.5,uqp:1.25", &scales));
+  const std::uint32_t widths[] = {1536, 1707, 1920, 2259, 2560, 3072, 3840};
+  for (std::int32_t i = 0; i < 7; ++i)
+    CHECK(xess_render_resolution(&scales, XESS_ULTRA_PERFORMANCE + i, false, {3840, 2160}, &size) && size.x == widths[i]);
+  // A fixed scale is every mode's, native too, before a mode's own.
+  CHECK(pssr_scales_parse("p:3.0,all:2.5", &scales));
+  for (std::uint32_t mode = 0; mode < 5; ++mode)
+    CHECK(pssr_render_resolution(&scales, mode, 3840, 2160, &width, &height) && width == 1536 && height == 864);
+  for (std::int32_t mode = XESS_ULTRA_PERFORMANCE; mode <= XESS_NATIVE; ++mode)
+    CHECK(xess_render_resolution(&scales, mode, true, {3840, 2160}, &size) && size.x == 1536 && size.y == 864);
+  CHECK(!xess_render_resolution(&scales, 107, false, {3840, 2160}, &size) && !pssr_render_resolution(&scales, 5, 3840, 2160, &width, &height));
+  // Unreal Engine's limits hold the fixed scale after its way through a percentage, whatever the rounding does.
+  for (const char* fixed : {"all:1.0", "all:1.25", "all:1.5", "all:1.7", "all:2.0", "all:2.25", "all:2.5", "all:2.75", "all:3.0"}) {
+    CHECK(pssr_scales_parse(fixed, &scales));
+    const float percent = 1.0f / pssr_ratio_answer(&scales, 3) * 100.0f, drawn = percent / 100.0f;
+    CHECK(drawn >= 1.0f / pssr_ratio_answer(&scales, 4) && drawn <= 1.0f / pssr_ratio_answer(&scales, 0));
+    CHECK(std::ceil(3840.0f / pssr_ratio_answer(&scales, 4)) == std::ceil(3840.0f / scales.fixed));
+  }
+}
 }  // namespace
 
 int main() {
@@ -112,13 +154,13 @@ int main() {
       {0, 3840, 2160}, {1, 2560, 1440}, {2, 2258, 1270}, {3, 1920, 1080}, {4, 1280, 720}};
   for (const auto& mode : modes) {
     std::uint32_t width = 0, height = 0;
-    CHECK(pssr_render_resolution(mode.mode, 3840, 2160, &width, &height));
+    CHECK(pssr_render_resolution(nullptr, mode.mode, 3840, 2160, &width, &height));
     CHECK(width == mode.width && height == mode.height);
   }
   std::uint32_t width = 0, height = 0;
-  CHECK(pssr_render_resolution(2, 3200, 1800, &width, &height) && width == 1882 && height == 1058);  // Balanced
+  CHECK(pssr_render_resolution(nullptr, 2, 3200, 1800, &width, &height) && width == 1882 && height == 1058);  // Balanced
   width = height = 7;
-  CHECK(!pssr_render_resolution(5, 3840, 2160, &width, &height) && width == 7 && height == 7);
+  CHECK(!pssr_render_resolution(nullptr, 5, 3840, 2160, &width, &height) && width == 7 && height == 7);
   CHECK(pssr_jitter_phase_count(2560, 3840) == 18 && pssr_jitter_phase_count(1920, 3840) == 32);
   CHECK(pssr_jitter_phase_count(1280, 3840) == 72 && pssr_jitter_phase_count(0, 3840) == 0);
   float x = 9, y = 9;
@@ -195,5 +237,6 @@ int main() {
   CHECK(refused([](auto& f) { f.pre_exposure = NAN; }));
 
   Xess();
+  Scales();
   std::puts("fsr pssr map: ok");
 }

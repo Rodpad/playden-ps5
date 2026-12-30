@@ -201,7 +201,8 @@ int main(int argc, char** argv) {
         "volume", "microphone",
         "start_check", "syscall_dispatch",
         "graphics", "d3d12", "d3d12_feature_level", "pixel_shader_waves", "frame_latency", "reported_gpu", "amd_gpu_services",
-        "fsr_upscaling", "reported_vram",
+        "fsr_upscaling", "pssr_scale", "pssr_scale_ultra_performance", "pssr_scale_performance", "pssr_scale_balanced",
+        "pssr_scale_quality", "pssr_scale_ultra_quality", "pssr_scale_ultra_quality_plus", "reported_vram",
         "steam_library_path", "steam_network", "steam_input", "windows_version", "text_scale",
         "locale", "system_locale", "cpu_topology", "thread_scheduling", "address_space", "cpu", "network_adapters",
         "subpage_fixes", "logging", "environment", "program_folder", "program_arguments", "arguments", "architecture", "dll_overrides",
@@ -1556,6 +1557,29 @@ int main(int argc, char** argv) {
     const auto older_title = KitForTitleRuntime(pssr_kit, false, KitVersion{0, 52});
     CHECK(older_title.amd_ags && !older_title.fsr_pssr && older_title.fsr_pssr_needs_update);
     CHECK(KitForTitleRuntime(pssr_kit, true).fsr_pssr);
+    // The player's scales go to the runtime's libraries in [debug] env: a fixed one alone, else one for each mode set.
+    const auto scale_kit = KitCapabilitiesFromManifest({"dxvk", kKitFsrPssr, kKitEnvironment, kKitOpenGLZink}, false);
+    const auto scale_line = [&](std::map<std::string, std::string> overrides) {
+      CHECK(BuildEffectiveSettings(hl2, nullptr, overrides, scale_kit, &settings, &error));
+      CHECK(RenderProsperoProfile(hl2, settings, target, &profile, &reason));
+      CHECK(CheckProsperoProfile(profile.text, &reason, {.environment_section = true, .debug_env = true}));
+      const auto at = profile.text.find("env = PW_PSSR_SCALE=");
+      CHECK(at == profile.text.rfind("env = PW_PSSR_SCALE="));
+      return at == std::string::npos ? std::string() : profile.text.substr(at + 20, profile.text.find('\n', at) - at - 20);
+    };
+    CHECK(scale_line({{"fsr_upscaling", "pssr"}}).empty());
+    CHECK(scale_line({{"fsr_upscaling", "pssr"}, {"pssr_scale_performance", "3.0"}}) == "p:3.0");
+    CHECK(scale_line({{"fsr_upscaling", "pssr"}, {"pssr_scale_ultra_performance", "2.75"}, {"pssr_scale_performance", "2.25"},
+                      {"pssr_scale_balanced", "2.25"}, {"pssr_scale_quality", "1.25"}, {"pssr_scale_ultra_quality", "1.25"},
+                      {"pssr_scale_ultra_quality_plus", "1.25"}}) ==
+          "up:2.75,p:2.25,b:2.25,q:1.25,uq:1.25,uqp:1.25");
+    CHECK(scale_line({{"fsr_upscaling", "pssr"}, {"pssr_scale", "2.5"}, {"pssr_scale_performance", "3.0"}}) == "all:2.5");
+    CHECK(!ValidateSettingValue(hl2, "pssr_scale", "4.0", &reason));
+    // Typed in Environment variables, it goes as typed.
+    CHECK(scale_line({{"fsr_upscaling", "pssr"}, {"pssr_scale", "2.5"}, {"environment", "PW_PSSR_SCALE=all:1.7"}}) == "all:1.7");
+    // Without PSSR the scales do nothing.
+    CHECK(scale_line({{"pssr_scale", "2.5"}, {"pssr_scale_performance", "3.0"}}).empty());
+    CHECK(settings.values.at("pssr_scale").reason == "Only with FSR/XeSS upscaling = PSSR.");
   }
   auto gdi = hl2;
   gdi.graphics = "gdi";

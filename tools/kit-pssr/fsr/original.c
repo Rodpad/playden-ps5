@@ -27,6 +27,26 @@ void fsr_log(const char *format, ...) {
     OutputDebugStringA(text);
 }
 
+static PssrScales scales;
+static INIT_ONCE scales_once = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK read_scales(PINIT_ONCE once, void *context, void **out) {
+  (void)once, (void)context, (void)out;
+  char text[96];
+  const DWORD length = GetEnvironmentVariableA("PW_PSSR_SCALE", text, sizeof(text));
+  if (!length) return TRUE;
+  if (length >= sizeof(text) || !pssr_scales_parse(text, &scales))
+    fsr_log("the player's scales are not understood: the game's own stay");
+  else
+    fsr_log("the player's scales: %s", text);
+  return TRUE;
+}
+
+const PssrScales *player_scales(void) {
+  InitOnceExecuteOnce(&scales_once, read_scales, NULL, NULL);
+  return &scales;
+}
+
 /* Wine keeps one module per file, and this library is loaded under the game's file (a built-in library with the
  * file's name goes first). A copy under another name is another file, and no built-in has its name. */
 static bool is_builtin(const wchar_t *path) {

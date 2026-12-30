@@ -226,10 +226,11 @@ __declspec(dllexport) uint32_t ffxConfigure(ffxContext *context, const ffxHeader
 }
 
 /* Once per mode: a game that asks draws at the size answered here, one that doesn't has the ratios built in. */
-static void log_question(uint32_t quality) {
+static void log_question(uint32_t quality, float ratio) {
   static LONG asked;
   const LONG bit = quality < 31 ? 1l << quality : 0;
-  if (bit && !(InterlockedOr(&asked, bit) & bit)) fsr_log("the game asks for the scale of FSR mode %u", quality);
+  if (bit && !(InterlockedOr(&asked, bit) & bit)) 
+    fsr_log("the game asks for the scale of FSR mode %u: %g", quality, ratio);
 }
 
 /* The questions about FSR's modes, which take no context. */
@@ -237,8 +238,8 @@ static uint32_t answer(const Upscaler *upscaler, ffxHeader *desc) {
   switch (desc->type) {
     case FFX_QUERY_UPSCALE_RATIO: {
       const ffxQueryUpscaleRatio *const query = (const ffxQueryUpscaleRatio *)desc;
-      const float ratio = pssr_quality_ratio(query->quality);
-      log_question(query->quality);
+      const float ratio = pssr_ratio_answer(player_scales(), query->quality);
+      log_question(query->quality, ratio);
       if (!query->ratio || ratio == 0.0f) return FFX_ERROR_PARAMETER;
       *query->ratio = ratio;
       return FFX_OK;
@@ -246,8 +247,9 @@ static uint32_t answer(const Upscaler *upscaler, ffxHeader *desc) {
     case FFX_QUERY_UPSCALE_RENDER_RESOLUTION: {
       const ffxQueryRenderResolution *const query = (const ffxQueryRenderResolution *)desc;
       uint32_t width, height;
-      log_question(query->quality);
-      if (!pssr_render_resolution(query->quality, query->display_width, query->display_height, &width, &height))
+      log_question(query->quality, pssr_mode_ratio(player_scales(), query->quality));
+      if (!pssr_render_resolution(player_scales(), query->quality, query->display_width, query->display_height, &width,
+                                  &height))
         return FFX_ERROR_PARAMETER;
       if (query->render_width) *query->render_width = width;
       if (query->render_height) *query->render_height = height;

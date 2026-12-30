@@ -549,6 +549,39 @@ void t08_nested_settings_restore_openers(const std::filesystem::path& fixtures,
           "T08 per-game overrides persist independently");
 }
 
+// The scales for PSSR are listed under the row that turns it on, only for a game that uses it.
+void t08c_pssr_scales(const std::filesystem::path& fixtures, const std::filesystem::path& profile) {
+    namespace rt = playden::runtime;
+    playden::homebrew::Simulation simulation(fixtures, profile);
+    load_settings_data(simulation, fixtures);
+    simulation.SetGameSettingsFile(profile.string() + ".pssr-settings");
+    simulation.SetKitCapabilities(rt::KitCapabilitiesFromManifest({"dxvk", rt::kKitFsrPssr}, true));
+    simulation.action("details:900001");
+    activate(simulation, "details-more");
+    activate(simulation, "game-settings");
+    activate(simulation, "change-settings");
+    activate(simulation, "section-compatibility");
+    const auto scales = [&] {
+        std::vector<std::string> found;
+        for (const auto& key : simulation.state().navigation.modals.back().action_keys)
+            if (key.rfind("setting-pssr_scale", 0) == 0) found.push_back(key);
+        return found;
+    };
+    check(find_row(simulation, "setting-fsr_upscaling") && find_row(simulation, "setting-fsr_upscaling")->enabled && scales().empty(),
+          "PSSR: no scales without it");
+    activate(simulation, "setting-fsr_upscaling");
+    activate(simulation, "choice-1");
+    check(scales().size() == 7 && scales().front() == "setting-pssr_scale", "PSSR: its scales are listed, the fixed one first");
+    activate(simulation, "setting-pssr_scale_performance");
+    activate(simulation, "choice-9");
+    check(simulation.state().game_settings.at(SteamId(900001)).overrides.at("pssr_scale_performance") == "3.0" &&
+              find_row(simulation, "setting-pssr_scale_performance")->value == "3\u00d7",
+          "PSSR: Performance takes a scale of its own");
+    activate(simulation, "setting-fsr_upscaling");
+    activate(simulation, "choice-0");
+    check(scales().empty(), "PSSR: the scales go with it");
+}
+
 void t08b_settings_sheet_rules(const std::filesystem::path& fixtures, const std::filesystem::path& profile) {
     namespace rt = playden::runtime;
     playden::homebrew::Simulation simulation(fixtures, profile);
@@ -6350,6 +6383,7 @@ int main(int argc, char** argv) {
     clean();
     t08b_settings_sheet_rules(fixtures, profile);
     settings_revision_exhaustion_preserves_record(fixtures, profile);
+    t08c_pssr_scales(fixtures, profile);
     controller_layout_replaces_rows(fixtures, profile);
     controller_panel(fixtures, profile);
     controller_layout_my_templates(fixtures, profile);

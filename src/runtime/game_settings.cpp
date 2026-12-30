@@ -39,6 +39,21 @@ namespace storage_json = steam::json;
 using platform::DirectoryPolicy;
 using platform::ManagedDirectory;
 
+// The rows for one mode's scale each, and their names in kPssrScaleVariable (tools/kit-pssr/fsr/pssr_scale.h).
+struct PssrScalePreset {
+  const char* id;
+  const char* key;
+  const char* name;
+  const char* effect;
+};
+constexpr PssrScalePreset kPssrScalePresets[] = {
+    {"pssr_scale_ultra_performance", "up", "Ultra Performance", "The game's own is 3× in FSR and XeSS."},
+    {"pssr_scale_performance", "p", "Performance", "The game's own is 2× in FSR and 2.3× in XeSS."},
+    {"pssr_scale_balanced", "b", "Balanced", "The game's own is 1.7× in FSR and 2× in XeSS."},
+    {"pssr_scale_quality", "q", "Quality", "The game's own is 1.5× in FSR and 1.7× in XeSS."},
+    {"pssr_scale_ultra_quality", "uq", "Ultra Quality", "Only in XeSS, where the game's own is 1.5×."},
+    {"pssr_scale_ultra_quality_plus", "uqp", "Ultra Quality Plus", "Only in XeSS, where the game's own is 1.3×."}};
+
 SettingDefinition Choice(std::string id, std::string label, std::string effect, std::string also_called,
                          SettingGroup group, std::vector<SettingChoice> choices, std::string playden_default,
                          int phase = 1, ApplyMode apply = ApplyMode::kNextLaunch) {
@@ -434,6 +449,33 @@ std::vector<SettingDefinition> BuildCatalogue() {
                     "game", 1, ApplyMode::kGameClosed);
   fsr.since = "0.15.0";
   list.push_back(std::move(fsr));
+  // The scales PSSR's libraries answer with in place of the game's own (kPssrScaleVariable). Shown with PSSR on only
+  // (Simulation::game_settings_row_shown).
+  {
+    const auto scale = [&](const char* id, const char* label, const char* effect, const char* none) {
+      auto row = Choice(id, label, effect, "", G::kGraphics,
+                        {{"game", none, ""},
+                         {"1.0", "1× · full size", "3840×2160 for a 4K picture. The slowest."},
+                         {"1.25", "1.25×", "3072×1728 for a 4K picture."},
+                         {"1.5", "1.5×", "2560×1440 for a 4K picture."},
+                         {"1.7", "1.7×", "2259×1271 for a 4K picture."},
+                         {"2.0", "2×", "1920×1080 for a 4K picture."},
+                         {"2.25", "2.25×", "1707×960 for a 4K picture."},
+                         {"2.5", "2.5×", "1536×864 for a 4K picture."},
+                         {"2.75", "2.75×", "1397×786 for a 4K picture."},
+                         {"3.0", "3×", "1280×720 for a 4K picture. The fastest."}},
+                        "game", 1, ApplyMode::kGameClosed);
+      row.since = "0.15.0";
+      list.push_back(std::move(row));
+    };
+    scale("pssr_scale", "Fixed scaling",
+          "One scaling ratio for every FSR and XeSS mode, whatever is chosen in the game. It goes before the rows below.",
+          "Off");
+    for (const auto& preset : kPssrScalePresets) {
+      const std::string label = std::string("Scaling: ") + preset.name;
+      scale(preset.id, label.c_str(), preset.effect, "Game's own");
+    }
+  }
   list.push_back(Choice("reported_vram", "Reported video memory", "How much VRAM the game is told it has. Does not add memory.",
                         "dxgi.maxDeviceMemory · d3d9.maxAvailableMemory", G::kGraphics,
                         {{"game", "DXVK default", ""}, {"2048", "2 GB", ""}, {"4096", "4 GB", ""}}, "game", 2));
@@ -845,6 +887,10 @@ std::string Unavailable(const SettingDefinition& definition, const std::string& 
                                     : "Needs a newer runtime kit with its own AMD GPU Services.";
   if (id == "fsr_upscaling" && !kit.fsr_pssr)
     return kit.fsr_pssr_needs_update ? kAppliesAfterKitUpdate : "Needs a runtime kit with PSSR.";
+  if (id.rfind("pssr_scale", 0) == 0) {
+    const auto fsr = values.find("fsr_upscaling");
+    if (!kit.fsr_pssr || fsr == values.end() || fsr->second.value != "pssr") return "Only with FSR/XeSS upscaling = PSSR.";
+  }
   if ((id == "locale" || id == "system_locale") && !kit.windows_locale)
     return kit.windows_locale_needs_update ? kAppliesAfterKitUpdate
                                            : "Needs a newer runtime kit that sets the game's locale.";
@@ -1569,6 +1615,11 @@ static bool ProfileEnvironment(const EffectiveSettings& settings, bool denuvo, b
     environment_entries = "PW_SYSCALL_DISPATCH=1" + (environment_entries.empty() ? std::string() : ";" + environment_entries);
   if (usb.available && usb.value == "on")
     environment_entries = "PW_USB_HID=auto" + (environment_entries.empty() ? std::string() : ";" + environment_entries);
+  // The player's scales for PSSR's libraries, unless Environment variables set them.
+  if (const auto scales = PssrScaleValue(settings);
+      !scales.empty() && settings.debug_env_lines && !EnvironmentSetsName(environment_entries, kPssrScaleVariable))
+    environment_entries = std::string(kPssrScaleVariable) + "=" + scales +
+                          (environment_entries.empty() ? std::string() : ";" + environment_entries);
   const bool uses_usb = EnvironmentSetsName(environment_entries, "PW_USB_HID");
 
   if (!environment_entries.empty() && settings.debug_env_lines) {
@@ -2155,6 +2206,20 @@ bool BuildEffectiveSettings(const GameRecipe& recipe, const SettingsPreset* pres
 }
 
 bool UsesFsrPssr(const EffectiveSettings& settings) { return SetTo(settings, "fsr_upscaling", "pssr"); }
+
+std::string PssrScaleValue(const EffectiveSettings& settings) {
+  if (!UsesFsrPssr(settings)) return {};
+  const auto chosen = [&](const char* id) {
+    const auto& row = OptionalValue(settings, id);
+    return row.available && row.value != "game" ? row.value : std::string();
+  };
+  if (const auto fixed = chosen("pssr_scale"); !fixed.empty()) return "all:" + fixed;
+  std::string list;
+  for (const auto& preset : kPssrScalePresets)
+    if (const auto value = chosen(preset.id); !value.empty())
+      list += (list.empty() ? "" : ",") + std::string(preset.key) + ":" + value;
+  return list;
+}
 
 std::string ProfileDllOverrides(const GameRecipe& recipe, const EffectiveSettings& settings) {
   std::string list = settings.dll_overrides;

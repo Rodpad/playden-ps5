@@ -17,8 +17,10 @@ float xess_quality_ratio(int32_t quality, bool legacy) {
   }
 }
 
-bool xess_render_resolution(int32_t quality, bool legacy, XessSize output, XessSize *render) {
-  const float ratio = xess_quality_ratio(quality, legacy);
+bool xess_render_resolution(const PssrScales *scales, int32_t quality, bool legacy, XessSize output, XessSize *render) {
+  /* XeSS's numbers go from ultra performance to native, as PssrPreset does. */
+  const float own = xess_quality_ratio(quality, legacy);
+  const float ratio = own == 0.0f ? own : pssr_scale(scales, (PssrPreset)(quality - XESS_ULTRA_PERFORMANCE), own);
   if (ratio == 0.0f || !output.x || !output.y) return false;
   render->x = (uint32_t)ceilf((float)output.x / ratio);
   render->y = (uint32_t)ceilf((float)output.y / ratio);
