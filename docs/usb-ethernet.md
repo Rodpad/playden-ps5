@@ -65,8 +65,11 @@ once PS5Upload is idle.
   for itself, as before, and Playden says it is in use by PS5Upload.
 - The adapter is not a network the PS5 itself knows: games, the PS5's own downloads and other homebrew don't use it.
 - IPv4 only, with an address from DHCP.
-- How fast a download is also depends on the store's servers and on how fast the console writes the game. Settings ›
-  Downloads › **Downloads for slow networks** (8 pieces at a time) can help on a fast connection too.
+- How fast a download is also depends on the store's servers, on how fast the console unpacks the pieces and on how
+  fast it writes the game. A Steam download that starts while the adapter is in use works on 12 pieces at a time
+  instead of 4 (8 with **Downloads for slow networks**): on the first console run, 4 pieces at a time held a download
+  at about 58 MB/s with the adapter mostly idle, each piece taking longer to unpack than to download. A download that
+  was already running keeps its number until it is paused and resumed. GOG, Epic and EA downloads are unchanged.
 
 ## How it works
 

@@ -545,6 +545,8 @@ int main() {
             if (::access(file.c_str(), F_OK) == 0) return playden::steam::ReadDownloadTuning(file);
             playden::steam::DownloadTuning tuning;
             if (downloads_slow_network.load()) tuning.slots = 8;
+            // Through the USB adapter the network is no longer what a download waits for: more pieces at a time.
+            if (playden::steam::SharedDownloadRoute().Port() != 0) tuning.slots = playden::steam::kAdapterDownloadSlots;
             {
                 std::lock_guard lock(download_server_mutex);
                 tuning.fastest = download_server == playden::steam::kFastestDownloadServer;

@@ -879,8 +879,11 @@ void TuningFileDefaultsAndValidation(const std::filesystem::path& root) {
   const std::string longest(253, 'a');
   std::ofstream(path) << "server=" << longest << "\n";
   CHECK(ReadDownloadTuning(path).preferred_server == longest);
+  std::ofstream(path) << "slots=12\n";
+  CHECK(ReadDownloadTuning(path).slots == 12);
   std::ofstream(path) << "slots=99\n";
-  CHECK(ReadDownloadTuning(path).slots == 8);
+  CHECK(ReadDownloadTuning(path).slots == kMaxDownloadSlots && kMaxDownloadSlots == 16);
+  CHECK(kAdapterDownloadSlots > 8 && kAdapterDownloadSlots <= kMaxDownloadSlots);
   std::ofstream(path) << "slots=0\n";
   CHECK(ReadDownloadTuning(path).slots == 1);
   for (const auto text : {"slots=8\nahead=-1\n", "slots=abc\n", "slots=8garbage\n", "unknown=1\n", "slots=8\nslots=1\n", "server=bad host\n",
