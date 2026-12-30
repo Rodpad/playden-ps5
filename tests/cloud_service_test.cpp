@@ -591,7 +591,7 @@ void UnownedSavesCanBeClaimed() {
   std::filesystem::remove_all(base);
 }
 
-// "Replace with Cloud saves": the saves here are put aside and the Cloud's downloaded, also for a game whose Cloud
+// "Replace with Cloud saves": the Cloud's saves are downloaded over the ones here, also for a game whose Cloud
 // saves are off, and only when Steam Cloud has saves to give.
 void TakeCloudDownloadsOverLocalSaves() {
   Sessions sessions;
@@ -614,7 +614,7 @@ void TakeCloudDownloadsOverLocalSaves() {
   CHECK(service.TakeCloud(game) != 0);
   AwaitAt(__LINE__, service, [](const CloudSnapshot& s) { auto* r = Of(s, SteamId(77)); return r && r->state == CloudState::kSynced; });
   std::lock_guard<std::mutex> lock(runner.mutex);
-  CHECK(runner.removes == 1 && runner.applies == 1 && runner.last_resolution == CloudResolution::kAutomatic);
+  CHECK(runner.removes == 0 && runner.applies == 1 && runner.last_resolution == CloudResolution::kTakeCloud);
 }
 
 int main() {

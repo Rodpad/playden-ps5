@@ -132,6 +132,7 @@ CloudReport SteamCloudRunner::Apply(const StoredSession& session, const CloudLoc
   }
   const auto choice = resolution == CloudResolution::kUseLocal   ? cloud::Resolution::kUseLocal
                       : resolution == CloudResolution::kUseCloud ? cloud::Resolution::kUseCloud
+                      : resolution == CloudResolution::kTakeCloud ? cloud::Resolution::kTakeCloud
                                                                  : cloud::Resolution::kAutomatic;
   current_app_ = App(location);
   auto report = Report(found->second.plan);

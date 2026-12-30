@@ -111,7 +111,9 @@ struct CloudPlan {
   ChoiceOutcome use_local, use_cloud;
 };
 
-enum class Resolution { kAutomatic, kUseLocal, kUseCloud };
+// kTakeCloud makes this console hold what Steam Cloud holds, whatever was planned: nothing goes up, saves that differ are
+// downloaded, and saves only here are removed. All of them are kept as a version first, as for any download.
+enum class Resolution { kAutomatic, kUseLocal, kUseCloud, kTakeCloud };
 
 // The action a decision takes under a choice: a conflict goes the chosen side's way, which can mean deleting the
 // other side's copy. Apply and the plan's ChoiceOutcome both use it, so what the player is told is what happens.

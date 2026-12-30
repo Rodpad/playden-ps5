@@ -611,6 +611,11 @@ std::optional<std::uint64_t> RestoredSince(const std::string& state_root) {
 }  // namespace
 
 Action ResolvedAction(const Decision& decision, Resolution resolution) {
+  if (resolution == Resolution::kTakeCloud) {
+    if (decision.action == Action::kUnchanged || decision.action == Action::kUnavailable) return decision.action;
+    if (decision.remote_fact.present) return Action::kDownload;
+    return decision.local_fact.present ? Action::kDeleteLocal : Action::kUnchanged;
+  }
   if (decision.action != Action::kConflict || resolution == Resolution::kAutomatic) return decision.action;
   if (resolution == Resolution::kUseLocal) return decision.local_fact.present ? Action::kUpload : Action::kDeleteRemote;
   return decision.remote_fact.present ? Action::kDownload : Action::kDeleteLocal;

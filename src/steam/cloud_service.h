@@ -32,7 +32,7 @@ enum class CloudState {
   kWaiting,       // transfers that need no choice, left for the player (a check-only location)
 };
 
-enum class CloudResolution { kAutomatic, kUseLocal, kUseCloud };
+enum class CloudResolution { kAutomatic, kUseLocal, kUseCloud, kTakeCloud };
 
 // Where one game's saves live: the install, its optional explicit Wine bottle,
 // and a state folder holding the sync baseline/backups that outlives uninstall.

@@ -703,22 +703,14 @@ void CloudService::Run() {
     } else if (request.kind == Kind::kSync) {
       report = CheckAndApply(*session.value(), request.location, cancel_);
     } else if (request.kind == Kind::kTakeCloud) {
-      // Only when Steam Cloud has saves to give and the list could be read: otherwise the saves here stay.
-      std::string message;
+      // Only when Steam Cloud has saves to give and the list could be read: otherwise the saves here stay. Nothing is
+      // removed first: the saves here are replaced as the Cloud's arrive, so a failed download leaves them in place.
       report = runner_.Check(*session.value(), request.location, cancel_);
       const bool listed = report.state != CloudState::kFailed && report.state != CloudState::kUnsupported &&
                           report.state != CloudState::kNeedsAccount && report.remote_files > 0;
-      if (listed && !runner_.RemoveLocal(request.location, &message)) {
-        report.state = CloudState::kFailed;
-        report.message = message;
-      } else if (listed) {
-        report = runner_.Check(*session.value(), request.location, cancel_);
-        if (report.state == CloudState::kSyncing && report.uploads == 0)
-          report = runner_.Apply(*session.value(), request.location, CloudResolution::kAutomatic, false, cancel_);
-        else if (report.state == CloudState::kSyncing)
-          report.state = CloudState::kWaiting;  // something would go up: never from here
-      } else if (report.state == CloudState::kSyncing) {
-        // Nothing in Steam Cloud to take: the saves here stay as they are.
+      if (listed) {
+        report = runner_.Apply(*session.value(), request.location, CloudResolution::kTakeCloud, false, cancel_);
+      } else if (report.state == CloudState::kSyncing || report.state == CloudState::kConflict) {
         report.state = CloudState::kWaiting;
         report.message = "Steam Cloud has no saves of this game to download.";
       }

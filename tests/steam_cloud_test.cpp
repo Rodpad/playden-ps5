@@ -1034,6 +1034,46 @@ void DownloadsReplaceSavesTogether() {
   CHECK(versions.size() == 1 && !versions[0].cloud && versions[0].whole && versions[0].files == 3 && versions[0].kept == 1'800'000'000);
 }
 
+// "Replace with Cloud saves": this console ends up with what Steam Cloud holds, whether or not it uploaded before.
+// Nothing goes up, what was here is kept as a version, and a download that fails leaves the saves in place.
+void TakeCloudReplacesLocalSaves() {
+  const std::string folder = SaveFixture::kFolder;
+  for (const bool uploaded_before : {false, true}) {
+    SaveFixture test(uploaded_before ? "take-cloud-uploaded" : "take-cloud");
+    FakeCloud cloud;
+    CloudSync sync(cloud.Hooks());
+    test.location.owned = true;
+    const auto check = [&] { return sync.Check(test.session, test.location, test.cancel); };
+    const auto take = [&] { return sync.Apply(test.session, test.location, check(), Resolution::kTakeCloud, false, test.cancel); };
+    if (uploaded_before) {
+      WriteText(test.docs / "slot.sav", "the fixed spot");
+      CHECK(sync.Apply(test.session, test.location, check(), Resolution::kAutomatic, true, test.cancel).ok);
+    } else {
+      cloud.files[folder + "slot.sav"] = {Bytes("the fixed spot"), 1'000, false};
+      CHECK(sync.Apply(test.session, test.location, check(), Resolution::kAutomatic, false, test.cancel).ok);
+    }
+    WriteText(test.docs / "slot.sav", "the fixed spot, and a walk around");
+    WriteText(test.docs / "autosave.sav", "made on the walk");
+    auto plan = check();
+    CHECK(plan.uploads == 2 || plan.status == PlanStatus::kConflict);
+
+    cloud.short_download = folder + "slot.sav";
+    CHECK(!take().ok);
+    CHECK(ReadText(test.docs / "slot.sav") == "the fixed spot, and a walk around" && ReadText(test.docs / "autosave.sav") == "made on the walk");
+    cloud.short_download.clear();
+
+    const auto outcome = take();
+    CHECK(outcome.ok && outcome.uploaded == 0);
+    CHECK(ReadText(test.docs / "slot.sav") == "the fixed spot" && !std::filesystem::exists(test.docs / "autosave.sav"));
+    CHECK(cloud.files.size() == 1 && cloud.files.at(folder + "slot.sav").data == Bytes("the fixed spot"));
+    bool kept_walk = false;
+    for (const auto& version : CloudSync::Versions(test.location.state_root))
+      if (!version.cloud && version.files == 2) kept_walk = true;
+    CHECK(kept_walk);
+    CHECK(check().status == PlanStatus::kUpToDate);
+  }
+}
+
 // An empty save file, as a crash or a full drive leaves, never replaces one with data by itself, on either side.
 void EmptySavesAreAsked() {
   SaveFixture test("empty");
@@ -1160,6 +1200,12 @@ void PlayedOnSavesUploadWithoutAsking() {
     const auto outcome = sync.Apply(test.session, test.location, plan, Resolution::kAutomatic, false, test.cancel);
     CHECK(outcome.ok && outcome.uploaded == 1);
     CHECK(cloud.files.at(folder + "slot.sav").data == Bytes(progress + " and an hour more"));
+    // What Steam Cloud held is kept, and comes back whole: nobody was asked before it was replaced.
+    const auto kept = CloudSync::Versions(test.location.state_root);
+    CHECK(kept.size() == 1 && kept[0].cloud && kept[0].whole && kept[0].files == 1);
+    std::string message;
+    CHECK(sync.RestoreVersion(test.location, kept[0].id, true, &message));
+    CHECK(ReadText(test.docs / "slot.sav") == progress);
   }
 }
 
@@ -1895,6 +1941,7 @@ int main() {
   OlderSavesComeBack();
   OwnedSavesNeedNoConfirmation();
   PlayedOnSavesUploadWithoutAsking();
+  TakeCloudReplacesLocalSaves();
   SavesLeftOutStayAsTheyAre();
   ChangedSavesAreNotReplaced();
   AmbiguousNamesStillSeeTheLocalSave();
