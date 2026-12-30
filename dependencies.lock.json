@@ -32,7 +32,7 @@
     "source": "tools/usb-ethernet with the third_party/lwip submodule (https://github.com/lwip-tcpip/lwip.git at lwip_revision); build with scripts/build-usb-ethernet.sh (reproducible; sent by Playden to the payload loader on 127.0.0.1:9021 while Settings > Downloads > USB ethernet adapter is on)"
   },
   "home_guard": {
-    "sha256": "b9acaeb3742acdbbfb5527e5fa04b882c2641b6d3441734828cb45819ff7ec44",
+    "sha256": "0e847e864e174cf7ec2c8f77c72176fa2454a1af2db1c001be889eb2c962d24c",
     "payload_sdk": "ps5_payload_sdk",
     "source": "tools/home-guard/main.c; build with scripts/build-home-guard.sh (reproducible; sent by Playden to the payload loader on 127.0.0.1:9021 when it starts and none runs yet)"
   },
