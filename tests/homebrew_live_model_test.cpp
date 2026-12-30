@@ -3151,6 +3151,41 @@ void live_ps5_users() {
         check(model.PlayFromHome(game) && model.state().navigation.route == Route::Details &&
                   model.TakeRuntimePlayRequests() == std::vector<playden::GameId>{game}, "home start: plays it");
     }
+    {
+        // Started from Home by somebody who isn't signed in to Steam: asked first, and the game is remembered until they are.
+        Simulation model({}, {}, ModelMode::Live);
+        model.UpdateAccount({AuthState::SignedOut, {}, {}, {}, {}, true});
+        check(!model.HomeStartSignInWanted(), "home sign-in: not asked");
+        model.AskHomeStartSignIn("Synthetic game");
+        check(!model.state().navigation.modals.empty() &&
+                  model.state().navigation.modals.back().title == "Sign in to Steam to play Synthetic game" &&
+                  find_row(model, "home-start-sign-in")->title == "Sign in" && !find_row(model, "home-start-saved"),
+              "home sign-in: says why and for which game");
+        check(model.HomeStartSignInWanted(), "home sign-in: waits for the answer");
+        activate(model, "home-start-cancel");
+        check(model.state().navigation.modals.empty() && !model.HomeStartSignInWanted() &&
+                  model.state().navigation.route != Route::SignIn, "home sign-in: Not now forgets the game");
+        model.AskHomeStartSignIn({});
+        check(model.state().navigation.modals.back().title == "Sign in to Steam to play this game", "home sign-in: without a name");
+        check(model.action("circle") && !model.HomeStartSignInWanted(), "home sign-in: so does Back");
+        model.AskHomeStartSignIn("Synthetic game");
+        activate(model, "home-start-sign-in");
+        check(model.state().navigation.route == Route::SignIn && model.HomeStartSignInWanted(), "home sign-in: opens the sign-in");
+        model.UpdateAccount({AuthState::Waiting, {}, {}, "https://s.team/q/1", {}, true});
+        check(model.HomeStartSignInWanted(), "home sign-in: while it waits for the phone");
+        model.UpdateAccount({AuthState::SignedIn, "123", "Synthetic account", {}, {}, true});
+        check(model.HomeStartSignInWanted(), "home sign-in: signed in");
+        model.NotifyHomeStartMissing("Synthetic game", true);
+        check(!model.state().navigation.modals.empty() &&
+                  model.state().navigation.modals.back().title == "Synthetic game didn't start" &&
+                  model.state().navigation.modals.back().body.find("Synthetic account") != std::string::npos,
+              "home sign-in: an account without the game is told");
+        activate(model, "alert-ok");
+        model.AskHomeStartSignIn("Synthetic game");
+        activate(model, "home-start-sign-in");
+        model.UpdateAccount({AuthState::Cancelled, {}, {}, {}, {}, true});
+        check(!model.HomeStartSignInWanted(), "home sign-in: a canceled sign-in forgets the game");
+    }
 }
 
 void live_root_access_missing() {

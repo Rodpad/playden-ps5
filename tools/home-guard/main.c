@@ -148,6 +148,30 @@ static void send_to_playden(int app_id, const char *title, uint32_t user)
     if (rc & 0x80000000u) notify("This game is set up for another PS5 user. Open Playden and start it from there.");
 }
 
+// A title that found out by itself that it is set up for somebody else (the console restarted, and no guard ran) left a
+// request, sent this payload and ends: Playden opens in its place. Playden removes the request as it starts.
+static void go_on_for_title(void)
+{
+    const int64_t began = now_ms();
+    char text[64] = "", title[10], running[32];
+    uint32_t user, rc;
+    ssize_t got;
+    int app_id, fd = open(GUARD_REQUEST_PATH, O_RDONLY | O_NOFOLLOW);
+
+    if (fd < 0) return;
+    got = read(fd, text, sizeof text - 1);
+    close(fd);
+    if (got <= 0 || (user = guard_request(text, (int64_t)time(NULL), title)) == GUARD_NO_USER) return;
+    while ((app_id = sceSystemServiceGetAppIdOfRunningBigApp()) > 0 && now_ms() - began < CLOSE_WAIT_MS) {
+        memset(running, 0, sizeof running);
+        if (sceSystemServiceGetAppTitleId(app_id, running) != 0 || strcmp(running, title)) return;  // something else runs
+        usleep(100000);
+    }
+    rc = open_playden(user);
+    say("title=%s asked by itself: open Playden rc=0x%08x after_ms=%lld", title, (unsigned)rc, (long long)(now_ms() - began));
+    if (rc & 0x80000000u) notify("This game is set up for another PS5 user. Open Playden and start it from there.");
+}
+
 // Whether this PS5 user wants Playden opened when a game closes.
 static int after_game(uint32_t user)
 {
@@ -178,7 +202,7 @@ static void look(struct guard_state *state)
     if (!guard_game_title(title)) return;
     placed = placed_user(title);
     user = user_in_front();
-    if (guard_redirect(state, title, placed, user, now_ms())) {
+    if (guard_redirect(title, placed, user)) {
         send_to_playden(app_id, title, user);
         return;
     }
@@ -230,11 +254,12 @@ int main(void)
 
     signal(SIGPIPE, SIG_IGN);
     memset(&state, 0, sizeof state);
+    sceUserServiceInitialize(NULL);
+    sceLncUtilInitialize();
+    go_on_for_title();
     // One guard at a time. An older one that was just asked to end may still hold the port for a moment.
     for (tries = 0; tries < 20 && (listener = listen_here()) < 0; ++tries) usleep(100000);
     if (listener < 0) return 0;
-    sceUserServiceInitialize(NULL);
-    sceLncUtilInitialize();
     say("started version=%d", GUARD_VERSION);
     for (;;) {
         struct pollfd ready = {listener, POLLIN, 0};

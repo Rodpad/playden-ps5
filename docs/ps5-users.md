@@ -41,6 +41,10 @@ A game's tile starts it with the saves and the accounts of the PS5 user it is se
 you when you open it. When somebody else used Playden last, starting your game from its tile closes it at once and opens
 Playden, which puts your saves and account in place and then starts the game.
 
+Somebody who isn't signed in to Steam is asked to sign in first; a Steam game they picked starts once they are, up to 15
+minutes later, or not at all after **Not now**. An account that doesn't have the game is told so. Two PS5 users with the
+same Steam account go through Playden too, and play the same saves.
+
 A small program, `home-guard.elf` ([tools/home-guard](../tools/home-guard)), does that: Playden sends it to the payload
 loader when it starts, and it runs until the console restarts. Its log is `/data/playden/logs/home-guard.log`. After a
 console restart, and until somebody has opened Playden once, a tile starts its game the way it was last set up.

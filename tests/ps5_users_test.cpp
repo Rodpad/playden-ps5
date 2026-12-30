@@ -3,6 +3,7 @@
 // PS5 user goes through Playden.
 #include "home-guard/guard.h"
 #include "platform/ps5/home_guard.h"
+#include "homebrew/home_start.hpp"
 #include "runtime/ps5_users.h"
 
 #include <sys/stat.h>
@@ -145,6 +146,41 @@ void HomeStarts() {
   CHECK(!TakeHomeStart(state.root, kLuke, 1010));  // not a game
 }
 
+// What Playden does with that request: ask, wait for a sign-in, start it once, or say why not.
+void HomeStartSteps() {
+  using playden::homebrew::HomeStart;
+  using Step = HomeStart::Step;
+  const HomeStart::Clock::time_point t0{std::chrono::hours(1)};
+  HomeStart none;
+  CHECK(!none.pending() && none.Next(true, true, false, false, t0) == Step::kNone);
+
+  HomeStart start;
+  start.Set("FAKE78001", "Synthetic game");
+  CHECK(start.Next(true, true, true, false, t0) == Step::kPlay);  // signed in: no question
+  CHECK(start.Next(true, true, true, false, t0 + std::chrono::seconds(5)) == Step::kPlay);  // the library didn't list it yet
+  start.Started();
+  CHECK(start.Next(true, true, true, false, t0 + std::chrono::seconds(6)) == Step::kNone);  // once
+
+  start.Set("FAKE78001", "Synthetic game");
+  CHECK(start.Next(true, true, false, false, t0) == Step::kAsk);
+  CHECK(start.Next(true, true, false, true, t0 + std::chrono::minutes(10)) == Step::kNone && start.pending());  // a slow sign-in
+  CHECK(start.Next(true, true, true, true, t0 + std::chrono::minutes(11)) == Step::kPlay);
+  CHECK(start.Next(true, true, true, true, t0 + std::chrono::minutes(13)) == Step::kMissing && !start.pending());
+
+  start.Set("FAKE78001", "Synthetic game");
+  CHECK(start.Next(true, true, false, false, t0) == Step::kAsk);
+  CHECK(start.Next(true, true, false, false, t0) == Step::kNone && !start.pending());  // Not now: never starts
+  start.Set("FAKE78001", "Synthetic game");
+  CHECK(start.Next(true, true, false, false, t0) == Step::kAsk);
+  CHECK(start.Next(true, true, false, true, t0 + HomeStart::kSignIn) == Step::kNone && !start.pending());
+
+  start.Set("FAKE78001", "Synthetic game");
+  CHECK(start.Next(true, false, false, false, t0) == Step::kPlay);  // an imported game needs no Steam
+  start.Set("FAKE78001", "Synthetic game");
+  CHECK(start.Next(false, false, false, false, t0) == Step::kNone);
+  CHECK(start.Next(false, false, false, false, t0 + HomeStart::kListed) == Step::kMissing);
+}
+
 void GuardDecisions() {
   guard_state state{};
   CHECK(!guard_new_app(&state, 7));  // already running when the guard started
@@ -152,15 +188,22 @@ void GuardDecisions() {
   CHECK(!guard_new_app(&state, 0));
   CHECK(guard_new_app(&state, 8));
   CHECK(!guard_new_app(&state, 8));
-  CHECK(!guard_redirect(&state, "FAKE78001", kLuke, kLuke, 0));
-  CHECK(!guard_redirect(&state, "FAKE78001", GUARD_NO_USER, kLuke, 0));  // no file: starts as it is
-  CHECK(!guard_redirect(&state, "FAKE78001", kLuke, GUARD_NO_USER, 0));  // nobody known in front
-  CHECK(!guard_redirect(&state, "PPSA01234", kLuke, kWife, 0));
-  CHECK(!guard_redirect(&state, "FAKE77031", kLuke, kWife, 0));
-  CHECK(guard_redirect(&state, "FAKE78001", kLuke, kWife, 1000));
-  CHECK(!guard_redirect(&state, "FAKE78001", kLuke, kWife, 20000));  // never in a loop
-  CHECK(guard_redirect(&state, "FAKE78002", kLuke, kWife, 20000));
-  CHECK(guard_redirect(&state, "FAKE78002", GUARD_NOBODY, kLuke, 60000));
+  CHECK(!guard_redirect("FAKE78001", kLuke, kLuke));
+  CHECK(!guard_redirect("FAKE78001", GUARD_NO_USER, kLuke));  // no file: starts as it is
+  CHECK(!guard_redirect("FAKE78001", kLuke, GUARD_NO_USER));  // nobody known in front
+  CHECK(!guard_redirect("PPSA01234", kLuke, kWife));
+  CHECK(!guard_redirect("FAKE77031", kLuke, kWife));
+  CHECK(guard_redirect("FAKE78001", kLuke, kWife));
+  CHECK(guard_redirect("FAKE78001", kLuke, kWife));  // also when they try again at once
+  CHECK(guard_redirect("FAKE78002", GUARD_NOBODY, kLuke));
+  // What a title leaves for a guard it sends itself.
+  char title[10];
+  CHECK(guard_request("FAKE78001 1f000002 1000\n", 1003, title) == kWife && std::string(title) == "FAKE78001");
+  CHECK(guard_request("FAKE78001 1f000002 1000\n", 1031, title) == GUARD_NO_USER);  // old
+  CHECK(guard_request("FAKE77031 1f000002 1000\n", 1003, title) == GUARD_NO_USER);
+  CHECK(guard_request("FAKE78001 ffffffff 1000\n", 1003, title) == GUARD_NO_USER);
+  CHECK(guard_request("FAKE78001 1f000002 ", 1003, title) == GUARD_NO_USER);
+  CHECK(guard_request("", 1003, title) == GUARD_NO_USER);
   // A game that closed and left no app: Playden opens, once, after a moment. Another app in its place is left alone.
   guard_state played{};
   CHECK(!guard_game_closed(&played, 0, 1000));  // no game ran
@@ -217,6 +260,7 @@ int main() {
   SaveSlots();
   TitleUsers();
   HomeStarts();
+  HomeStartSteps();
   GuardDecisions();
   GuardKeptRunning();
   std::puts("ps5_users: ok");

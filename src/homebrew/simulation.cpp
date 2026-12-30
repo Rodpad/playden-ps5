@@ -1136,7 +1136,8 @@ std::string action_label(const std::string& key) {
              {"prep-open-", "Game details"}, {"prep-retry-", "Try again"}, {"prep-recreate-", "Recreate bottle…"},
              {"prep-dismiss-", "Dismiss"}, {"prep-cancel-", "Cancel"},
              {"uninstall-dismiss-", "Dismiss"},
-             {"publisher-sign-in:", "Sign in again"}, {"publisher-sign-out:", "Sign out…"}, {"publisher-sign-in-play:", "Sign in"}, {"publisher-untested-play:", "Play"}})
+             {"publisher-sign-in:", "Sign in again"}, {"publisher-sign-out:", "Sign out…"}, {"publisher-sign-in-play:", "Sign in"}, {"publisher-untested-play:", "Play"},
+             {"home-start-sign-in", "Sign in"}, {"home-start-saved", "Use a saved Steam account…"}, {"home-start-cancel", "Not now"}})
         if (key.rfind(prefix, 0) == 0) return label;
     std::string title = key;
     std::replace(title.begin(), title.end(), '-', ' ');
@@ -3853,6 +3854,41 @@ bool Simulation::PlayFromHome(const GameId& game) {
     if (!update_locked(game)) pending_runtime_play_requests_.push_back(game);
     rebuild_view();
     return true;
+}
+
+void Simulation::AskHomeStartSignIn(const std::string& title) {
+    if (!live() || state_.root_access_missing) return;
+    while (!state_.navigation.modals.empty()) close_modal();
+    ModalEntry ask{"confirmation", "Sign in to Steam to play " + (title.empty() ? std::string("this game") : title),
+                   state_.navigation.focus_key, {"home-start-sign-in"}, 0, false};
+    if (!state_.saved_accounts.empty()) ask.action_keys.push_back("home-start-saved");
+    ask.action_keys.push_back("home-start-cancel");
+    ask.body = "It was last set up with another PS5 user's saves. Sign in with your own Steam account, and the game starts with yours.";
+    home_start_signing_in_ = false;
+    open_modal(std::move(ask));
+    rebuild_view();
+}
+
+bool Simulation::HomeStartSignInWanted() const {
+    bool saved_accounts = false;
+    for (const auto& modal : state_.navigation.modals) {
+        if (!modal.action_keys.empty() && modal.action_keys.front() == "home-start-sign-in") return true;
+        saved_accounts = saved_accounts || modal.id == "saved-accounts";
+    }
+    if (!home_start_signing_in_) return false;
+    const auto steam = state_.account().authentication;
+    return saved_accounts || state_.navigation.route == Route::SignIn || steam == AuthState::Waiting ||
+           steam == AuthState::Syncing || steam == AuthState::Restoring || steam == AuthState::SignedIn ||
+           steam == AuthState::Offline;
+}
+
+void Simulation::NotifyHomeStartMissing(const std::string& title, bool steam) {
+    const auto& name = state_.account().display_name;
+    push_notice({"home-start", (title.empty() ? std::string("This game") : title) + " didn't start", "", false, kLiveNoticeSeconds * 2, true,
+                 steam ? "It isn't in the Steam library of " + (name.empty() ? std::string("the signed-in account") : name) +
+                             ". Sign in with an account that has it, then press Play."
+                       : std::string("It isn't in your Playden library. Sign in to the store it came from, then press Play.")});
+    rebuild_view();
 }
 
 void Simulation::UpdatePlaydenRemoval(bool running, const std::string& refusal) {
@@ -14121,6 +14157,15 @@ void Simulation::activate() {
     if (sign_in_action(action_name)) return;
     if (layout_action(action_name)) return;
     if (action_name == "connect") open_sign_in();
+    else if (action_name == "home-start-sign-in" || action_name == "home-start-saved") {
+        while (!state_.navigation.modals.empty()) close_modal();
+        home_start_signing_in_ = true;
+        if (action_name == "home-start-saved") open_saved_accounts();
+        else open_sign_in();
+    } else if (action_name == "home-start-cancel") {
+        home_start_signing_in_ = false;
+        close_modal();
+    }
     else if (action_name == "qr-retry" || action_name == "qr-refresh") {
         state_.sign_in.step = SignInStep::Qr;
         if (live()) {

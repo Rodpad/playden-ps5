@@ -1698,6 +1698,12 @@ public:
     // A game started from its Home screen tile that Playden had to set up for this PS5 user first: it starts as with
     // Play. False while the library or the runtime doesn't list the game yet.
     bool PlayFromHome(const GameId& game);
+    // That game needs a Steam sign-in first: asks for one, whatever screen is up. title: the game's name, empty when unknown.
+    void AskHomeStartSignIn(const std::string& title);
+    // Whether the player is still at it: the question is open, or they are signing in from it.
+    bool HomeStartSignInWanted() const;
+    // Signed in, but this PS5 user's Playden doesn't list the game.
+    void NotifyHomeStartMissing(const std::string& title, bool steam);
     // Uninstall Playden: running (the progress dialog), or stopped with `refusal` before removing anything final.
     void UpdatePlaydenRemoval(bool running, const std::string& refusal);
     // Uninstall Playden asked for (Settings › System › Uninstall Playden), keep_saves; taken once.
@@ -2465,6 +2471,7 @@ private:
     Route publisher_return_route_ = Route::Settings;
     std::string publisher_return_focus_;
     GameId publisher_play_game_;  // invalid: none
+    bool home_start_signing_in_ = false;  // Sign in was chosen on AskHomeStartSignIn's question
     std::int64_t publisher_signed_in_at_ = -1;
     [[nodiscard]] const LivePublisher* find_publisher(const std::string& slug) const;
     [[nodiscard]] const LivePublisher* publisher_of(GameId id) const;

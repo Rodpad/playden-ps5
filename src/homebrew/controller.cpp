@@ -154,9 +154,9 @@ bool Controller::HandOverForHome(const GameId& game) {
   return runtime_->HandOverForHome(*app, std::chrono::seconds(10));
 }
 
-void Controller::SetPs5User(std::string start_title) {
+void Controller::SetPs5User(std::string start_title, std::string start_name) {
   ps5_user_ = true;
-  start_title_ = std::move(start_title);
+  home_start_.Set(std::move(start_title), std::move(start_name));
 }
 
 bool Controller::SteamSettled() const {
@@ -185,15 +185,24 @@ void Controller::TickPs5User() {
     titles_retry_ = now + std::chrono::seconds(30);
     runtime_->PlaceTitles();
   }
-  if (start_title_.empty()) return;
-  if (!start_title_until_) start_title_until_ = now + std::chrono::seconds(60);
-  for (const auto& install : shared->installs)
-    if (install.title_id == start_title_ && model_.PlayFromHome(install.game)) {
-      start_title_.clear();
-      return;
-    }
-  // Signed out, or a game this account doesn't list: Playden stays open, where the player can sign in.
-  if (now >= *start_title_until_) start_title_.clear();
+  if (home_start_.pending()) TickHomeStart(*shared);
+}
+
+void Controller::TickHomeStart(const RuntimeSnapshot& runtime) {
+  const auto install = std::find_if(runtime.installs.begin(), runtime.installs.end(),
+                                    [this](const auto& view) { return view.title_id == home_start_.title(); });
+  const bool found = install != runtime.installs.end();
+  const bool steam = found && install->game.store == Store::kSteam;
+  const auto auth = model_.state().account().authentication;
+  switch (home_start_.Next(found, steam, auth == AuthState::SignedIn || auth == AuthState::Offline,
+                           model_.HomeStartSignInWanted(), HomeStart::Clock::now())) {
+    case HomeStart::Step::kNone: break;
+    case HomeStart::Step::kAsk: model_.AskHomeStartSignIn(home_start_.name()); break;
+    case HomeStart::Step::kPlay:
+      if (model_.PlayFromHome(install->game)) home_start_.Started();
+      break;
+    case HomeStart::Step::kMissing: model_.NotifyHomeStartMissing(home_start_.name(), steam); break;
+  }
 }
 
 void Controller::Shutdown() {

@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include "homebrew/details_ask.hpp"
+#include "homebrew/home_start.hpp"
 #include "homebrew/simulation.hpp"
 #include "homebrew/uninstall_flow.hpp"
 #include "steam/service.h"
@@ -108,8 +109,9 @@ class Controller {
   bool HandOverForHome(const GameId& game);
   // The PS5 users of this console have their own accounts and saves: each title is set up for this one once their
   // account is known (RuntimeHost::PlaceTitles). start_title: a title started from its Home screen tile that was set up
-  // for somebody else (tools/home-guard); its game starts as with Play as soon as it can. Empty: none.
-  void SetPs5User(std::string start_title);
+  // for somebody else (tools/home-guard); its game starts as with Play as soon as it can, after a Steam sign-in when
+  // it needs one. Empty: none. start_name: the game's name, for what the player is told.
+  void SetPs5User(std::string start_title, std::string start_name = {});
   void Shutdown();
   // Steam store descriptions, genres and controller support for the games the player opens.
   void SetStoreDetails(steam::StoreDetailsService* store_details) { store_details_ = store_details; }
@@ -613,8 +615,8 @@ class Controller {
   bool ps5_user_ = false;
   std::optional<std::uint64_t> titles_placed_for_;  // the Steam account, 0 while signed out
   std::optional<std::chrono::steady_clock::time_point> titles_retry_;
-  std::string start_title_;
-  std::optional<std::chrono::steady_clock::time_point> start_title_until_;
+  void TickHomeStart(const RuntimeSnapshot& runtime);
+  HomeStart home_start_;
   bool place_saves_offline_ = false;  // the account changed, and no job has put its saves in place yet
   // Games whose "Enable Cloud Saves" is off: a file in the game's save state folder, read once the folder is known.
   std::set<GameId> cloud_off_;

@@ -5751,6 +5751,12 @@ void RuntimeHost::RunPlay(Composition& c, std::uint32_t app_id, const std::strin
       // From here on its tile starts it for this PS5 user too.
       if (idle && settings.empty())
         if (const auto user = TitleUserNow(*record)) RecordTitleUser(*record, *user);
+      // Still somebody else's by its file: the Home guard would close it and send it back here, over and over.
+      if (settings.empty() && config_.ps5_user != rt::kNoPs5User)
+        if (const auto holds = rt::ReadTitleUser(config_.state_root, record->title_id); holds && holds->user != config_.ps5_user) {
+          settings = "Playden couldn't set this game up for you, so it could start with another PS5 user's saves. Try Play again.";
+          for_player = true;
+        }
       result = settings.empty() ? c.launch->Request(record->install_id)
                                 : rt::LaunchResult::Failure(rt::LaunchError::kPreflight, settings);
       // What this Play asked of the bridge once is for this start only, kept handoff or not.

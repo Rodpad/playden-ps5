@@ -19,6 +19,7 @@
 #include "platform/ps5/usb_ethernet.h"
 #include "platform/ps5/home_guard.h"
 #include "runtime/ps5_users.h"
+#include "web/logs_source.h"
 #include "steam/backend/download_route.h"
 #include "platform/ps5/title_runtime.h"
 #include "platform/ps5/native_startup.h"
@@ -279,6 +280,18 @@ std::string ps5_user_name(playden::runtime::Ps5UserId user) {
     return name;
 }
 
+// The name a game's title has on the Home screen; empty when it can't be read.
+std::string home_title_name(const std::string& title_id) {
+    std::string text;
+    if (FILE* file = std::fopen(("/data/homebrew/" + title_id + "/sce_sys/param.json").c_str(), "rb")) {
+        char buffer[4096];
+        std::size_t n;
+        while (text.size() < 64 * 1024 && (n = std::fread(buffer, 1, sizeof buffer, file)) > 0) text.append(buffer, n);
+        std::fclose(file);
+    }
+    return playden::web::TitleNameFromParam(text);
+}
+
 // Playden is what the screen shows: no game or Home in front of it, and no system menu over it.
 bool playden_in_front() {
     struct { int32_t events; uint8_t overlaid; uint8_t background; uint8_t rest[128]; } status = {};
@@ -404,12 +417,17 @@ int main() {
     const std::string shared_root = playden::ps5::EffectiveUserRoot(paths);
     std::string user_root = shared_root;
     playden::runtime::Ps5UserId ps5_user = playden::runtime::kNoPs5User;
+    std::optional<std::string> home_start;  // the title a player started from Home that Playden goes on with
 #if !PLAYDEN_UI_SIMULATION
     {
         namespace rt = playden::runtime;
         ps5_user = foreground_ps5_user();
         if (int initial = 0; ps5_user == rt::kNoPs5User && sceUserServiceGetInitialUser(&initial) == 0 && initial != -1)
             ps5_user = static_cast<rt::Ps5UserId>(initial);
+        // Taken before the question below: answering it may take longer than a request counts.
+        if (ps5_user != rt::kNoPs5User && !paths.runtime_data_root.empty())
+            home_start = rt::TakeHomeStart(paths.runtime_data_root + "/runtime-state", ps5_user,
+                                           static_cast<std::int64_t>(std::time(nullptr)));
         rt::Ps5UserData data;
         if (ps5_user == rt::kNoPs5User && rt::FirstPs5User(shared_root) == rt::kNoPs5User) {
             // Nobody told apart yet, and the system can't say who this is: as before.
@@ -1860,11 +1878,9 @@ int main() {
         services.SetPublisherAccounts(&publisher_accounts);
         std::thread home_guard;
         if (ps5_user != playden::runtime::kNoPs5User && !paths.runtime_data_root.empty()) {
-            const auto start = playden::runtime::TakeHomeStart(paths.runtime_data_root + "/runtime-state", ps5_user,
-                                                               static_cast<std::int64_t>(std::time(nullptr)));
-            if (start)
-                playden::app::AppendLogLine(log_root, "launch.log", "home start title=" + *start + " set up for another PS5 user");
-            services.SetPs5User(start.value_or(std::string()));
+            if (home_start)
+                playden::app::AppendLogLine(log_root, "launch.log", "home start title=" + *home_start + " set up for another PS5 user");
+            services.SetPs5User(home_start.value_or(std::string()), home_start ? home_title_name(*home_start) : std::string());
             // Watches for a game started from Home that is set up for another PS5 user (tools/home-guard).
             home_guard = std::thread([payload = paths.title_root + "/home-guard.elf"] {
                 playden::ps5::HomeGuardConfig config;

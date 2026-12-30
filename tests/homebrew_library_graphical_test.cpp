@@ -145,6 +145,11 @@ int main(int argc,char** argv) {
       switching.ShowPs5UserSwitch("Second player");
       for(int i=0;i<16;++i) renderer.draw(switching,1920,1080);
       assert(renderer.capture_png(output/"ps5-switch.png",1920,1080));
+      Simulation home_start({}, {}, ModelMode::Live);
+      home_start.UpdateAccount({AuthState::SignedOut,{},{},{},{},true});
+      home_start.AskHomeStartSignIn("Synthetic game with a rather long name");
+      for(int i=0;i<16;++i) renderer.draw(home_start,1920,1080);
+      assert(renderer.capture_png(output/"home-start-sign-in.png",1920,1080));
     }
     {
       // A start with a saved account: Steam restores, and the screen says it is loading, not Welcome.

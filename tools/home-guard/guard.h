@@ -18,7 +18,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#define GUARD_VERSION 2
+#define GUARD_VERSION 3
 // Next to the USB Ethernet daemon's ports, on 127.0.0.1 only: one request per connection, one line.
 // "status" is answered "home-guard=<GUARD_VERSION>\n", "quit" too, and ends the guard.
 #define GUARD_PORT 9193
@@ -36,14 +36,12 @@
 
 #define GUARD_NO_USER 0u
 #define GUARD_NOBODY 0xffffffffu
-// The same title is not sent to Playden again this soon, whatever its file says: a start is never caught in a loop.
-#define GUARD_AGAIN_MS 30000
+// A request older than this when the guard starts is not one a game's title just left (guard_request).
+#define GUARD_REQUEST_S 30
 
 struct guard_state {
     int started;       // the first look only notes what already runs
     int app_id;        // the game or app in front at the last look
-    char title[10];    // the title last sent to Playden, and when
-    int64_t sent_ms;
     int game_id;       // a game of Playden's that runs, 0 when none does
     int64_t gone_ms;   // since when no app is in front after it, 0 while it runs
 };
@@ -85,14 +83,30 @@ static inline int guard_new_app(struct guard_state *state, int app_id)
 }
 
 // Whether a title that just started goes to Playden. placed: whom the title is set up for; user: who is at the console.
-static inline int guard_redirect(struct guard_state *state, const char *title, uint32_t placed, uint32_t user, int64_t now_ms)
+// Every time: Playden starts a game only once its file names the user, so a start is never caught in a loop.
+static inline int guard_redirect(const char *title, uint32_t placed, uint32_t user)
 {
-    if (!guard_game_title(title) || placed == GUARD_NO_USER || user == GUARD_NO_USER || user == GUARD_NOBODY || placed == user)
-        return 0;
-    if (!strcmp(state->title, title) && now_ms - state->sent_ms < GUARD_AGAIN_MS) return 0;
-    memcpy(state->title, title, 10);
-    state->sent_ms = now_ms;
-    return 1;
+    return guard_game_title(title) && placed != GUARD_NO_USER && user != GUARD_NO_USER && user != GUARD_NOBODY && placed != user;
+}
+
+// The PS5 user of a request that a game's title left just now, before it sent this guard to the payload loader because
+// none ran yet (after a console restart); GUARD_NO_USER when text is no such request. title: 10 bytes, filled in.
+static inline uint32_t guard_request(const char *text, int64_t now_s, char *title)
+{
+    char user_text[9];
+    uint32_t user;
+    int64_t at = 0;
+    const char *p;
+
+    if (strlen(text) < 20 || text[9] != ' ' || text[18] != ' ') return GUARD_NO_USER;
+    memcpy(title, text, 9);
+    title[9] = '\0';
+    memcpy(user_text, text + 10, 8);
+    user_text[8] = '\0';
+    user = guard_title_user(user_text);
+    for (p = text + 19; *p >= '0' && *p <= '9' && at < 100000000000LL; ++p) at = at * 10 + (*p - '0');
+    if (!guard_game_title(title) || user == GUARD_NOBODY || now_s - at < -5 || now_s - at > GUARD_REQUEST_S) return GUARD_NO_USER;
+    return user;
 }
 
 // Whether a game of Playden's closed and left the console with no app: asked at every look, before guard_new_app.
