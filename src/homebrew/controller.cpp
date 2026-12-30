@@ -2323,8 +2323,11 @@ void Controller::TickRuntime() {
       game.can_play = false; game.can_prepare = false;
     }
     // A retry is in flight: do not republish its previous refusal as a new outcome.
-    if (play_queued_.count(id) || sync_before_play_.count(id) || play_after_prepare_.count(id) ||
-        std::find(plays_again_.begin(), plays_again_.end(), id) != plays_again_.end())
+    if (play_queued_.count(id) || sync_before_play_.count(id)) game.play_detail.clear();
+    // Nor one the title's registration answers: that runs by itself and says when the game can be played.
+    if (const auto code = snapshot.play_refusal_codes.find(NumberIn(snapshot, id));
+        code != snapshot.play_refusal_codes.end() && code->second == kPlayRefusalTitleProMode && record &&
+        record->state == runtime::PreparationState::kReady && !record->recovery_pending)
       game.play_detail.clear();
     if (game.ready && cloud_busy_.count(id) && game.play_detail.empty()) game.play_detail = "Waiting for Cloud saves to finish.";
     // Preparation and Play may extract a publisher's runtime first: its step and progress show on
