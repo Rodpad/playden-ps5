@@ -1557,6 +1557,30 @@ int main(int argc, char** argv) {
     const auto older_title = KitForTitleRuntime(pssr_kit, false, KitVersion{0, 52});
     CHECK(older_title.amd_ags && !older_title.fsr_pssr && older_title.fsr_pssr_needs_update);
     CHECK(KitForTitleRuntime(pssr_kit, true).fsr_pssr);
+    // On a PS5 that isn't a Pro the rows are gone, and a game set to PSSR there, by the player, a recipe or a preset
+    // shared from a Pro, plays with its own upscaler.
+    CHECK(ConsoleModelHasPssr("CFI-7021 B01Y") && ConsoleModelHasPssr("CFI-7121"));
+    CHECK(!ConsoleModelHasPssr("CFI-1216A 01Y") && !ConsoleModelHasPssr("CFI-2016 A01Y"));
+    CHECK(ConsoleModelHasPssr("") && ConsoleModelHasPssr("CFI-") && ConsoleModelHasPssr("DFI-D1000AA"));
+    CHECK(ConsoleHasPssr() && SettingChoiceOffered("fsr_upscaling", "pssr"));
+    CHECK(SettingShown(*FindSetting("fsr_upscaling"), pssr_kit) && SettingShown(*FindSetting("pssr_scale"), pssr_kit));
+    SetConsoleHasPssr(false);
+    CHECK(!SettingChoiceOffered("fsr_upscaling", "pssr") && SettingChoiceOffered("fsr_upscaling", "game"));
+    CHECK(!SettingShown(*FindSetting("fsr_upscaling"), pssr_kit) && !SettingShown(*FindSetting("pssr_scale"), pssr_kit) &&
+          !SettingShown(*FindSetting("pssr_scale_performance"), pssr_kit));
+    CHECK(BuildEffectiveSettings(hl2, nullptr, {{"fsr_upscaling", "pssr"}, {"pssr_scale", "2.5"}}, pssr_kit, &settings, &error));
+    CHECK(Value(settings, "fsr_upscaling") == "game" && !UsesFsrPssr(settings) && PssrScaleValue(settings).empty());
+    CHECK(ProfileDllOverrides(hl2, settings) == settings.dll_overrides);
+    {
+      auto shared_recipe = hl2;
+      shared_recipe.defaults["fsr_upscaling"] = "pssr";
+      CHECK(BuildEffectiveSettings(shared_recipe, nullptr, {}, pssr_kit, &settings, &error) && !UsesFsrPssr(settings));
+      SettingsPreset shared_preset;
+      shared_preset.settings["fsr_upscaling"] = "pssr";
+      CHECK(BuildEffectiveSettings(hl2, &shared_preset, {}, pssr_kit, &settings, &error) && !UsesFsrPssr(settings));
+      SetConsoleHasPssr(true);
+      CHECK(BuildEffectiveSettings(hl2, &shared_preset, {}, pssr_kit, &settings, &error) && UsesFsrPssr(settings));
+    }
     // The player's scales go to the runtime's libraries in [debug] env: a fixed one alone, else one for each mode set.
     const auto scale_kit = KitCapabilitiesFromManifest({"dxvk", kKitFsrPssr, kKitEnvironment, kKitOpenGLZink}, false);
     const auto scale_line = [&](std::map<std::string, std::string> overrides) {

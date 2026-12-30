@@ -44,7 +44,11 @@ settings and its saves stay; the play time the PS5 counts for it starts from zer
 - Not: games with FSR 2 or 3.0, games with FSR built into their own program, and Vulkan games. They keep their own upscaler.
 - Frame generation (FSR, XeSS) stays the game's own.
 
-Where PSSR can't run (a PS5 that isn't a Pro, a frame it can't take), the call goes on to the game's own FSR or XeSS, and the
+On a PS5 that isn't a Pro the rows aren't shown, and a game set to PSSR there (a recipe shared from a Pro) uses its own
+upscaler. An app can't ask for the console's model, so the Home guard does (`tools/home-guard`, `console model=` in
+`launch.log`); while it isn't known, the rows are shown.
+
+Where PSSR can't run (a frame it can't take, a model that wasn't known), the call goes on to the game's own FSR or XeSS, and the
 game's log says why, in lines that start with `playden-fsr:`.
 
 ## How it works

@@ -208,6 +208,30 @@ void GuardKeptRunning() {
   CHECK(!EnsureHomeGuard(config));
 }
 
+void ConsoleModelFromTheGuard() {
+  using playden::ps5::ConsoleModel;
+  std::optional<std::string> answer = "model=CFI-7021 B01Y\n";
+  playden::ps5::HomeGuardConfig config;
+  config.ask = [&](const std::string& request) { return request == "model" ? answer : std::nullopt; };
+  CHECK(ConsoleModel(config) == "CFI-7021 B01Y");
+  // No name, an older guard's answer, a cut line and one no model has: not known.
+  for (const char* other : {"model=\n", "home-guard=2\n", "model=CFI-7021", "model=CFI\t7\n", "", "\n"}) {
+    answer = other;
+    CHECK(!ConsoleModel(config));
+  }
+  answer = "model=" + std::string(200, 'x') + "\n";
+  CHECK(!ConsoleModel(config));
+  answer = std::nullopt;
+  CHECK(!ConsoleModel(config));
+
+  char pattern[] = "/tmp/playden-model-XXXXXX";
+  const std::filesystem::path root = ::mkdtemp(pattern);
+  CHECK(!playden::runtime::KeptConsoleModel(root));
+  CHECK(playden::runtime::KeepConsoleModel(root, "CFI-7021 B01Y") && playden::runtime::KeptConsoleModel(root) == "CFI-7021 B01Y");
+  CHECK(playden::runtime::KeepConsoleModel(root, "CFI-2016 A01Y") && playden::runtime::KeptConsoleModel(root) == "CFI-2016 A01Y");
+  std::filesystem::remove_all(root);
+}
+
 }  // namespace
 
 int main() {
@@ -219,6 +243,7 @@ int main() {
   HomeStarts();
   GuardDecisions();
   GuardKeptRunning();
+  ConsoleModelFromTheGuard();
   std::puts("ps5_users: ok");
   return 0;
 }

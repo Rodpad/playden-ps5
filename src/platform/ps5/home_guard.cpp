@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "platform/ps5/home_guard.h"
 
+#include <string_view>
+
 #include "home-guard/guard.h"
 #include "platform/ps5/usb_ethernet.h"
 
@@ -26,6 +28,18 @@ bool EnsureHomeGuard(const HomeGuardConfig& config) {
   }
   log("started");
   return true;
+}
+
+std::optional<std::string> ConsoleModel(const HomeGuardConfig& config) {
+  const auto answer = config.ask("model");
+  constexpr std::string_view kPrefix = "model=";
+  if (!answer || answer->size() <= kPrefix.size() + 1 || answer->size() > GUARD_ANSWER_BYTES ||
+      answer->compare(0, kPrefix.size(), kPrefix) != 0 || answer->back() != '\n')
+    return std::nullopt;
+  const std::string model = answer->substr(kPrefix.size(), answer->size() - kPrefix.size() - 1);
+  for (const char c : model)
+    if (c < 0x20 || c > 0x7e) return std::nullopt;
+  return model;
 }
 
 std::optional<std::string> AskHomeGuard(const std::string& request) { return AskLocalPayload(GUARD_PORT, request); }

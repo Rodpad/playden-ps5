@@ -18,9 +18,11 @@
 #include <stdint.h>
 #include <string.h>
 
-#define GUARD_VERSION 2
+#define GUARD_VERSION 3
 // Next to the USB Ethernet daemon's ports, on 127.0.0.1 only: one request per connection, one line.
-// "status" is answered "home-guard=<GUARD_VERSION>\n", "quit" too, and ends the guard.
+// "status" is answered "home-guard=<GUARD_VERSION>\n", "quit" too, and ends the guard. "model" is answered
+// "model=<the console's model>\n" ("CFI-7021 B01Y"), empty when the system gave none: an app can't ask for it.
+#define GUARD_ANSWER_BYTES 80
 #define GUARD_PORT 9193
 #define GUARD_STATE_DIR "/data/playden/runtime-state"
 #define GUARD_USERS_DIR GUARD_STATE_DIR "/title-users"
