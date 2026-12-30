@@ -250,11 +250,11 @@ inline constexpr const char* kXnaOpenGlOverrides = "d3d11=d";
 // The DLL override AMD GPU Services = Runtime kit's puts in the profile: the runtime's built-in amd_ags_x64.dll before
 // the game's own, which loads instead where the runtime has none.
 inline constexpr const char* kAmdAgsBuiltinOverride = "amd_ags_x64=b,n";
-// The DLL override FSR upscaling = PSSR puts in the profile: the runtime's built-in FidelityFX libraries before the
-// game's own. The three names are the ones AMD's FidelityFX SDK gives its Direct3D 12 DLL (FSR 3.1) and its loader and
-// upscaler (FSR 4).
+// The DLL override FSR/XeSS upscaling = PSSR puts in the profile: the runtime's built-in FidelityFX and XeSS libraries
+// before the game's own. The first three names are the ones AMD's FidelityFX SDK gives its Direct3D 12 DLL (FSR 3.1) and
+// its loader and upscaler (FSR 4), the last one Intel's.
 inline constexpr const char* kFsrPssrBuiltinOverride =
-    "amd_fidelityfx_dx12,amd_fidelityfx_loader_dx12,amd_fidelityfx_upscaler_dx12=b,n";
+    "amd_fidelityfx_dx12,amd_fidelityfx_loader_dx12,amd_fidelityfx_upscaler_dx12,libxess=b,n";
 // The DLL override Steam features = Online puts in the profile: Steam's overlay libraries stay out of the game. With the
 // overlay loaded, a game that reads its pad through Steam Input no longer sees the pad through XInput, and the Steam
 // host has no Steam Input controller to give it instead (Sonic Racing: CrossWorlds, compat #107).

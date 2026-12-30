@@ -1511,10 +1511,10 @@ int main(int argc, char** argv) {
     CHECK(BuildEffectiveSettings(hl2, nullptr, {{"amd_gpu_services", "runtime"}}, older_title, &settings, &error));
     CHECK(!settings.values.at("amd_gpu_services").available && ProfileDllOverrides(hl2, settings) == settings.dll_overrides);
   }
-  // FSR upscaling = PSSR puts the runtime's built-in FidelityFX libraries before the game's own, after the AMD GPU
+  // FSR/XeSS upscaling = PSSR puts the runtime's built-in FidelityFX libraries before the game's own, after the AMD GPU
   // Services entry, and follows its rules. The game's own is the default.
   {
-    const std::string entry = "amd_fidelityfx_dx12,amd_fidelityfx_loader_dx12,amd_fidelityfx_upscaler_dx12=b,n";
+    const std::string entry = "amd_fidelityfx_dx12,amd_fidelityfx_loader_dx12,amd_fidelityfx_upscaler_dx12,libxess=b,n";
     const auto pssr_kit = KitCapabilitiesFromManifest({"dxvk", kKitAmdAgs, kKitFsrPssr}, false);
     CHECK(pssr_kit.fsr_pssr && !KitCapabilitiesFromManifest({"dxvk", kKitAmdAgs}, false).fsr_pssr);
     CHECK(BuildEffectiveSettings(hl2, nullptr, {}, pssr_kit, &settings, &error));
@@ -1531,9 +1531,9 @@ int main(int argc, char** argv) {
     CHECK(ProfileDllOverrides(hl2, settings) == "xinput1_3=n;amd_ags_x64=b,n;" + entry);
     CHECK(CheckProsperoProfile([&] { RenderProsperoProfile(hl2, settings, target, &profile, &reason); return profile.text; }(),
                                &reason));
-    // A list that names one of the libraries keeps its own choice for all three.
+    // A list that names one of the libraries keeps its own choice for all of them.
     for (const char* own : {"amd_fidelityfx_dx12=n", "xinput1_3,AMD_FidelityFX_Loader_DX12.dll=n,b",
-                            "*amd_fidelityfx_upscaler_dx12="}) {
+                            "*amd_fidelityfx_upscaler_dx12=", "libxess=n"}) {
       CHECK(BuildEffectiveSettings(hl2, nullptr, {{"fsr_upscaling", "pssr"}, {"dll_overrides", own}}, pssr_kit, &settings,
                                    &error));
       CHECK(ProfileDllOverrides(hl2, settings) == settings.dll_overrides);

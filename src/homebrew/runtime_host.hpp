@@ -367,7 +367,7 @@ struct RuntimeInstallView {
   // False when a Ready title was made from an earlier kit; Prepare updates it.
   bool title_current = true;
   // False when only registering the title again puts it in, or takes it out of, PS5 Pro mode as the game's settings want
-  // (FSR upscaling = PSSR). title_current is false then too: Update does it.
+  // (FSR/XeSS upscaling = PSSR). title_current is false then too: Update does it.
   bool title_pro_mode_current = true;
   // What the game's Steam page said about Denuvo when Playden last read it (RuntimeInstall::store_drm); empty while
   // unknown, and the controller reads the page then.

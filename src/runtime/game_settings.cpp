@@ -418,17 +418,17 @@ std::vector<SettingDefinition> BuildCatalogue() {
                     "game", 2);
   ags.since = "0.12.0";
   list.push_back(std::move(ags));
-  // The PS5 Pro's own upscaler in place of AMD's (kit capability fsr-pssr). The game still picks the resolution it
-  // draws at, from the FSR quality mode chosen in the game. Its PS5 title has to be a PS5 Pro title for this, so a
+  // The PS5 Pro's own upscaler in place of AMD's and Intel's (kit capability fsr-pssr). The game still picks the resolution it
+  // draws at, from the quality mode chosen in the game. Its PS5 title has to be a PS5 Pro title for this, so a
   // change registers the title again (RuntimeHost::TitleProModeCurrent).
-  auto fsr = Choice("fsr_upscaling", "FSR upscaling",
-                    "What upscales the picture when FSR is on in the game. The game's own FSR quality modes still "
+  auto fsr = Choice("fsr_upscaling", "FSR/XeSS upscaling",
+                    "What upscales the picture when FSR or XeSS is on in the game. The game's own quality modes still "
                     "choose the resolution.",
-                    "PSSR · amd_fidelityfx_dx12.dll", G::kGraphics,
-                    {{"game", "Game's own", "AMD's FSR, as the game ships it."},
+                    "PSSR · amd_fidelityfx_dx12.dll · libxess.dll", G::kGraphics,
+                    {{"game", "Game's own", "FSR and XeSS, as the game ships them."},
                      {"pssr", "PSSR",
-                      "PS5 Pro only. For Direct3D 12 games with FSR 3.1 or FSR 4; turn FSR on in the game. Other games "
-                      "stay as they are. The next Play sets up the game's PS5 title again, which resets its play time "
+                      "PS5 Pro only. For Direct3D 12 games with FSR 3.1, FSR 4 or XeSS; turn one of them on in the game. "
+                      "Other games stay as they are. The next Play sets up the game's PS5 title again, which resets its play time "
                       "on the PS5. Experimental."}},
                     "game", 1, ApplyMode::kGameClosed);
   fsr.since = "0.15.0";
@@ -1528,7 +1528,8 @@ bool AddsAmdAgsOverride(const EffectiveSettings& settings, const std::string& li
 }
 bool AddsFsrPssrOverride(const EffectiveSettings& settings, const std::string& list) {
   return UsesFsrPssr(settings) && !DllOverridesName(list, "amd_fidelityfx_dx12") &&
-         !DllOverridesName(list, "amd_fidelityfx_loader_dx12") && !DllOverridesName(list, "amd_fidelityfx_upscaler_dx12");
+         !DllOverridesName(list, "amd_fidelityfx_loader_dx12") && !DllOverridesName(list, "amd_fidelityfx_upscaler_dx12") &&
+         !DllOverridesName(list, "libxess");
 }
 
 // Whether the profile adds kXnaOpenGlOverrides: an XNA game drawn with OpenGL.
@@ -2120,7 +2121,7 @@ bool BuildEffectiveSettings(const GameRecipe& recipe, const SettingsPreset* pres
     return fail("dll_overrides", "library overrides are too long");
   // AMD GPU Services = Runtime kit's adds its entry to the profile's list (ProfileDllOverrides), after the XNA one: the
   // whole line has to fit, or the game would load its own library while the row says the runtime kit's.
-  // FSR upscaling = PSSR adds its own after that one, for the same reason.
+  // FSR/XeSS upscaling = PSSR adds its own after that one, for the same reason.
   {
     std::size_t size = out.dll_overrides.size();
     const auto add = [&size](std::string_view entry) { size += (size ? 1 : 0) + entry.size(); };
@@ -2172,7 +2173,7 @@ std::string ProfileDllOverrides(const GameRecipe& recipe, const EffectiveSetting
     auto with = list.empty() ? std::string(kAmdAgsBuiltinOverride) : list + ";" + kAmdAgsBuiltinOverride;
     if (with.size() <= kProsperoMaxDllOverrideBytes) list = std::move(with);
   }
-  // FSR upscaling = PSSR: the runtime's built-in FidelityFX libraries before the game's own, in the same way.
+  // FSR/XeSS upscaling = PSSR: the runtime's built-in FidelityFX libraries before the game's own, in the same way.
   if (AddsFsrPssrOverride(settings, list)) {
     auto with = list.empty() ? std::string(kFsrPssrBuiltinOverride) : list + ";" + kFsrPssrBuiltinOverride;
     if (with.size() <= kProsperoMaxDllOverrideBytes) list = std::move(with);

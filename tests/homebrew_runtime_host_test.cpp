@@ -356,7 +356,7 @@ void RegisterTitleAgainFreesTheDownloadArea() {
   restarted.Shutdown();
 }
 
-// FSR upscaling = PSSR needs a PS5 Pro title. The console keeps the parameters a title was registered with, so changing
+// FSR/XeSS upscaling = PSSR needs a PS5 Pro title. The console keeps the parameters a title was registered with, so changing
 // the row on a prepared game makes its title out of date, and Update registers it again with the new ones; a game first
 // prepared with the row on gets them at once.
 void FsrUpscalingRegistersAPs5ProTitle(bool on_from_the_start) {

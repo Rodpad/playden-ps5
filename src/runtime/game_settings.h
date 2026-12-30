@@ -83,7 +83,7 @@ struct KitCapabilities {
   bool amd_ags = false;
   bool amd_ags_needs_update = false;
   // The runtime's built-in FidelityFX libraries and the driver under them, which answer FSR with PSSR (kKitFsrPssr):
-  // the FSR upscaling row. Counts only for a title that runs this kit's runtime.
+  // the FSR/XeSS upscaling row. Counts only for a title that runs this kit's runtime.
   bool fsr_pssr = false;
   bool fsr_pssr_needs_update = false;
   bool game_root_unowned = false;  // games start from drives that record no file owners (exFAT)
@@ -679,7 +679,7 @@ struct ProfileTarget {
 // The full prospero profile: [application], [display], [input] and [debug].
 // The dll_overrides line of the profile: the settings' list, and for an XNA game drawn with OpenGL kXnaOpenGlOverrides
 // first, unless the list names d3d11 itself. AMD GPU Services = Runtime kit's adds kAmdAgsBuiltinOverride at the end,
-// unless the list names amd_ags_x64 itself; FSR upscaling = PSSR adds kFsrPssrBuiltinOverride after it, unless the list
+// unless the list names amd_ags_x64 itself; FSR/XeSS upscaling = PSSR adds kFsrPssrBuiltinOverride after it, unless the list
 // names one of those libraries itself. Steam features = Online with the Steam host adds kSteamOverlayOffOverrides
 // last, unless the list names an overlay library itself or has no room left for it.
 std::string ProfileDllOverrides(const GameRecipe& recipe, const EffectiveSettings& settings);
@@ -1235,13 +1235,13 @@ inline constexpr const char* kKitWindowsLocale = "windows-locale";
 // answered from Vulkan, as a recent AMD driver would. A game uses it in place of its own copy only when its DLL overrides
 // put the built-in first (amd_ags_x64=b,n); with an older runtime that entry finds no built-in and loads the game's.
 inline constexpr const char* kKitAmdAgs = "wine-amd-ags";
-// The runtime answers a game's FSR 3.1 or FSR 4 upscaling (Direct3D 12) with the PS5 Pro's PSSR: Wine has built-in
-// FidelityFX libraries, the Vulkan driver records Sony's upscaler, and the title loads its library at start when the
+// The runtime answers a game's FSR 3.1, FSR 4 or XeSS upscaling (Direct3D 12) with the PS5 Pro's PSSR: Wine has built-in
+// FidelityFX and XeSS libraries, the Vulkan driver records Sony's upscaler, and the title loads its library at start when the
 // title's own parameters put it in PS5 Pro mode (title_parameters.h). A game uses it only when its DLL overrides put
 // the built-ins first (kFsrPssrBuiltinOverride). Where PSSR can't run, the built-ins hand the call to the game's own
-// FSR.
+// library.
 inline constexpr const char* kKitFsrPssr = "fsr-pssr";
-// Whether the settings have the game's FSR answered with PSSR.
+// Whether the settings have the game's FSR and XeSS answered with PSSR.
 bool UsesFsrPssr(const EffectiveSettings& settings);
 const std::vector<std::string>& SettingsKitCapabilityNames();
 

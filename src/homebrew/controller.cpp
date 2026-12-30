@@ -2204,7 +2204,7 @@ void Controller::TickRuntime() {
                !record->title_current) {
       game.status = "Runtime kit update available"; game.can_prepare = usable;
       game.detail = !record->title_pro_mode_current
-          ? "Play sets up the game's PS5 title again first, for FSR upscaling; the game and its saves stay as they are"
+          ? "Play sets up the game's PS5 title again first, for FSR/XeSS upscaling; the game and its saves stay as they are"
           : "Play updates the runtime kit first; the game and its saves stay as they are";
     } else if (record && record->state == runtime::PreparationState::kReady && !record->recovery_pending &&
                runtime::AdmissionNeedsRepair(record->admission)) {

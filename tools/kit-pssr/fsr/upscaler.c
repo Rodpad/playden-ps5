@@ -27,6 +27,40 @@ typedef struct Upscaler {
   ffxContext original;
 } Upscaler;
 
+typedef struct FfxLibrary {
+  ffxCreateContextFn create;
+  ffxDestroyContextFn destroy;
+  ffxConfigureFn configure;
+  ffxQueryFn query;
+  ffxDispatchFn dispatch;
+} FfxLibrary;
+
+static FfxLibrary library;
+static bool library_found;
+static INIT_ONCE library_once = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK load_original(PINIT_ONCE once, void *context, void **out) {
+  (void)once, (void)context, (void)out;
+  /* AMD's loader library looks for the effects' own libraries beside itself. */
+  const HMODULE module = original_load(L"amd_fidelityfx_*.dll");
+  if (!module) return TRUE;
+  library.create = (ffxCreateContextFn)(void *)GetProcAddress(module, "ffxCreateContext");
+  library.destroy = (ffxDestroyContextFn)(void *)GetProcAddress(module, "ffxDestroyContext");
+  library.configure = (ffxConfigureFn)(void *)GetProcAddress(module, "ffxConfigure");
+  library.query = (ffxQueryFn)(void *)GetProcAddress(module, "ffxQuery");
+  library.dispatch = (ffxDispatchFn)(void *)GetProcAddress(module, "ffxDispatch");
+  library_found =
+      library.create && library.destroy && library.configure && library.query && library.dispatch;
+  if (!library_found) fsr_log("the game's own library is not the FidelityFX API");
+  return TRUE;
+}
+
+/* The game's own library; NULL if the game has none. */
+static const FfxLibrary *ffx_original(void) {
+  InitOnceExecuteOnce(&library_once, load_original, NULL, NULL);
+  return library_found ? &library : NULL;
+}
+
 static SRWLOCK upscalers_lock = SRWLOCK_INIT;
 static Upscaler *upscalers;
 
@@ -191,12 +225,20 @@ __declspec(dllexport) uint32_t ffxConfigure(ffxContext *context, const ffxHeader
   return library ? library->configure(context, desc) : FFX_NO_PROVIDER;
 }
 
+/* Once per mode: a game that asks draws at the size answered here, one that doesn't has the ratios built in. */
+static void log_question(uint32_t quality) {
+  static LONG asked;
+  const LONG bit = quality < 31 ? 1l << quality : 0;
+  if (bit && !(InterlockedOr(&asked, bit) & bit)) fsr_log("the game asks for the scale of FSR mode %u", quality);
+}
+
 /* The questions about FSR's modes, which take no context. */
 static uint32_t answer(const Upscaler *upscaler, ffxHeader *desc) {
   switch (desc->type) {
     case FFX_QUERY_UPSCALE_RATIO: {
       const ffxQueryUpscaleRatio *const query = (const ffxQueryUpscaleRatio *)desc;
       const float ratio = pssr_quality_ratio(query->quality);
+      log_question(query->quality);
       if (!query->ratio || ratio == 0.0f) return FFX_ERROR_PARAMETER;
       *query->ratio = ratio;
       return FFX_OK;
@@ -204,6 +246,7 @@ static uint32_t answer(const Upscaler *upscaler, ffxHeader *desc) {
     case FFX_QUERY_UPSCALE_RENDER_RESOLUTION: {
       const ffxQueryRenderResolution *const query = (const ffxQueryRenderResolution *)desc;
       uint32_t width, height;
+      log_question(query->quality);
       if (!pssr_render_resolution(query->quality, query->display_width, query->display_height, &width, &height))
         return FFX_ERROR_PARAMETER;
       if (query->render_width) *query->render_width = width;

@@ -49,6 +49,8 @@ struct PssrDevice {
   uint64_t frame;
   Context contexts[MAX_CONTEXTS];
   Texture color, motion, output;
+  Texture flat_depth;
+  float flat_value;
   Retired *retired;
   bool described;
 };
@@ -186,7 +188,7 @@ PssrDevice *pssr_device_open(void *d3d12_device, uint32_t output_width, uint32_t
       fsr_log("PSSR answers 0x%08x", (unsigned)result);
     }
   }
-  fsr_log("PSSR is off: %s. The game keeps FSR.", why);
+  fsr_log("PSSR is off: %s. The game keeps its own.", why);
   pssr_device_close(device);
   return NULL;
 }
@@ -220,6 +222,7 @@ void pssr_device_close(PssrDevice *device) {
   retire(device, &device->color);
   retire(device, &device->motion);
   retire(device, &device->output);
+  retire(device, &device->flat_depth);
   free_retired(device, true);
   if (device->interop) device->interop->lpVtbl->Release(device->interop);
   ID3D12Device_Release(device->device);
@@ -249,6 +252,50 @@ static bool texture_ready(PssrDevice *device, Texture *texture, DXGI_FORMAT form
   texture->height = height;
   texture->state = D3D12_RESOURCE_STATE_COPY_DEST;
   return true;
+}
+
+void *pssr_device_flat_depth(PssrDevice *device, void *command_list, uint32_t width, uint32_t height, float value) {
+  ID3D12GraphicsCommandList *const list = command_list;
+  Texture *const texture = &device->flat_depth;
+  if (texture->resource && texture->width == width && texture->height == height && device->flat_value == value)
+    return texture->resource;
+  retire(device, texture);
+  /* Views for clearing are read when the command is recorded: the heap can go at once. */
+  const D3D12_DESCRIPTOR_HEAP_DESC views = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV, .NumDescriptors = 1};
+  const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+  const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                                    .Width = width,
+                                    .Height = height,
+                                    .DepthOrArraySize = 1,
+                                    .MipLevels = 1,
+                                    .Format = DXGI_FORMAT_D32_FLOAT,
+                                    .SampleDesc = {1, 0},
+                                    .Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL};
+  const D3D12_CLEAR_VALUE clear = {.Format = DXGI_FORMAT_D32_FLOAT, .DepthStencil = {value, 0}};
+  ID3D12DescriptorHeap *view = NULL;
+  if (FAILED(ID3D12Device_CreateDescriptorHeap(device->device, &views, &IID_ID3D12DescriptorHeap, (void **)&view)))
+    return NULL;
+  if (FAILED(ID3D12Device_CreateCommittedResource(device->device, &heap, D3D12_HEAP_FLAG_NONE, &desc,
+                                                  D3D12_RESOURCE_STATE_DEPTH_WRITE, &clear, &IID_ID3D12Resource,
+                                                  (void **)&texture->resource))) {
+    texture->resource = NULL;
+  } else {
+    const D3D12_CPU_DESCRIPTOR_HANDLE at = ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(view);
+    ID3D12Device_CreateDepthStencilView(device->device, texture->resource, NULL, at);
+    ID3D12GraphicsCommandList_ClearDepthStencilView(list, at, D3D12_CLEAR_FLAG_DEPTH, value, 0, 0, NULL);
+    const D3D12_RESOURCE_BARRIER barrier = {
+        .Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+        .Transition = {.pResource = texture->resource,
+                       .Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                       .StateBefore = D3D12_RESOURCE_STATE_DEPTH_WRITE,
+                       .StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE}};
+    ID3D12GraphicsCommandList_ResourceBarrier(list, 1, &barrier);
+    texture->width = width;
+    texture->height = height;
+    device->flat_value = value;
+  }
+  ID3D12DescriptorHeap_Release(view);
+  return texture->resource;
 }
 
 /* ---------------------------------------------------------------- the formats */

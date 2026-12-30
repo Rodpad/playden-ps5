@@ -5720,7 +5720,7 @@ void RuntimeHost::RunPlay(Composition& c, std::uint32_t app_id, const std::strin
       if (idle && settings.empty() && setup_program.empty())
         if (const auto latest = c.records.Find(record->install_id); latest && !TitleProModeCurrent(c, *latest)) {
           PublishInstalls(c, record->install_id);
-          settings = "Press Play again: the game's PS5 title has to be set up for FSR upscaling first.";
+          settings = "Press Play again: the game's PS5 title has to be set up for FSR/XeSS upscaling first.";
           refusal_code = kPlayRefusalTitleProMode;
         }
       bool placed = false;
@@ -7104,7 +7104,7 @@ std::string RuntimeHost::RunPrepare(Composition& c, const RuntimePrepareRequest&
         if (!refused.empty()) return refused;
         changed = changed || republished;
       }
-      // FSR upscaling was changed: the console only takes a title in or out of PS5 Pro mode when it registers it.
+      // FSR/XeSS upscaling was changed: the console only takes a title in or out of PS5 Pro mode when it registers it.
       {
         const auto current = c.records.Find(existing->install_id);
         if (!current) return "The game's install record is missing.";
@@ -7826,7 +7826,7 @@ std::string RuntimeHost::RunMaintenance(Composition& c, std::uint32_t app, Runti
       bool published = false;
       auto refused = RepublishSettings(c, *record, &published);
       if (!refused.empty()) return refused;
-      // The next Play sees that the title has to change with FSR upscaling, also when nothing was published.
+      // The next Play sees that the title has to change with FSR/XeSS upscaling, also when nothing was published.
       if (!TitleProModeCurrent(c, *record)) PublishInstalls(c, record->install_id);
       *ok = true;
       return published ? "Settings applied." : "Settings are up to date.";

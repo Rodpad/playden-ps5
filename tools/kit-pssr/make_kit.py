@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Make a runtime kit with PSSR from a released one: its own files, with the Vulkan driver, the title's program and the
-FidelityFX libraries (tools/kit-pssr/fsr/build.sh) of this change, and the capability fsr-pssr."""
+FidelityFX and XeSS libraries (tools/kit-pssr/fsr/build.sh) of this change, and the capability fsr-pssr."""
 import argparse
 import hashlib
 import json
@@ -9,7 +9,8 @@ import os
 from pathlib import Path
 import shutil
 
-LIBRARIES = ("amd_fidelityfx_dx12.dll", "amd_fidelityfx_loader_dx12.dll", "amd_fidelityfx_upscaler_dx12.dll")
+LIBRARIES = ("amd_fidelityfx_dx12.dll", "amd_fidelityfx_loader_dx12.dll", "amd_fidelityfx_upscaler_dx12.dll",
+             "libxess.dll")
 
 
 def digest(path):
@@ -33,7 +34,7 @@ def main():
     parser.add_argument("title", type=Path, help="prospero-win's dist/FAKE78000, from a clean checkout")
     parser.add_argument("driver", type=Path, help="libvulkan.prx")
     parser.add_argument("imports", type=Path, help="pw_psml.prx (prospero-win's tools/build_psml_prx.sh)")
-    parser.add_argument("libraries", type=Path, help="the folder with the FidelityFX libraries")
+    parser.add_argument("libraries", type=Path, help="the folder with those libraries")
     parser.add_argument("driver_revision", help="the driver's Mesa commit")
     parser.add_argument("output", type=Path, help="the new kit's folder; must not exist")
     args = parser.parse_args()

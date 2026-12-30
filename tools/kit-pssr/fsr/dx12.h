@@ -12,6 +12,10 @@ PssrDevice *pssr_device_open(void *d3d12_device, uint32_t output_width, uint32_t
 /* Once the GPU no longer uses what was recorded, as FSR asks of a game that destroys a context. */
 void pssr_device_close(PssrDevice *device);
 
+/* For a frame without a depth texture: one of that size with the same distance everywhere, in the state
+ * FFX_STATE_COMPUTE_READ. NULL if there is no memory for it. */
+void *pssr_device_flat_depth(PssrDevice *device, void *command_list, uint32_t width, uint32_t height, float value);
+
 /* Records one frame. False if nothing of it was recorded but state changes that cancel out: the caller then has FSR
  * do it. */
 bool pssr_device_dispatch(PssrDevice *device, const ffxDispatchUpscale *dispatch, const PssrFrame *frame);

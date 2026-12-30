@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// tools/kit-pssr/fsr/pssr_map.c: FSR's quality modes, jitter and frame numbers, and what PSSR gets for them.
+// tools/kit-pssr/fsr/pssr_map.c: FSR's quality modes, jitter and frame numbers, and what PSSR gets for them;
+// xess_map.c: the same for XeSS.
 #include "pssr_map.h"
+#include "xess_map.h"
 
 #include <cfloat>
 #include <cmath>
@@ -23,6 +25,81 @@ ffxResource Picture(std::uint32_t width, std::uint32_t height) {
   resource.width = width;
   resource.height = height;
   return resource;
+}
+
+void Xess() {
+  static_assert(sizeof(XessInit) == 64 && sizeof(XessExecute) == 136 && sizeof(XessProperties) == 24 &&
+                sizeof(XessVersion) == 8);
+  // As Intel's libxess.dll 2.0.1 answers, with its own scales and with the ones from before 1.3.
+  const struct { std::uint32_t width, height; std::int32_t mode; XessSize now, legacy; } modes[] = {
+      {3840, 2160, XESS_ULTRA_PERFORMANCE, {1280, 720}, {1280, 720}},
+      {3840, 2160, XESS_PERFORMANCE, {1670, 940}, {1920, 1080}},
+      {3840, 2160, XESS_BALANCED, {1920, 1080}, {2259, 1271}},
+      {3840, 2160, XESS_QUALITY, {2259, 1271}, {2560, 1440}},
+      {3840, 2160, XESS_ULTRA_QUALITY, {2560, 1440}, {2954, 1662}},
+      {3840, 2160, XESS_ULTRA_QUALITY_PLUS, {2954, 1662}, {2954, 1662}},
+      {3840, 2160, XESS_NATIVE, {3840, 2160}, {3840, 2160}},
+      {2560, 1440, XESS_ULTRA_PERFORMANCE, {854, 480}, {854, 480}},
+      {2560, 1440, XESS_PERFORMANCE, {1114, 627}, {1280, 720}},
+      {1281, 721, XESS_QUALITY, {754, 425}, {854, 481}}};
+  XessSize size{7, 7};
+  for (const auto& mode : modes) {
+    CHECK(xess_render_resolution(mode.mode, false, {mode.width, mode.height}, &size));
+    CHECK(size.x == mode.now.x && size.y == mode.now.y);
+    CHECK(xess_render_resolution(mode.mode, true, {mode.width, mode.height}, &size));
+    CHECK(size.x == mode.legacy.x && size.y == mode.legacy.y);
+  }
+  size = {7, 7};
+  CHECK(!xess_render_resolution(99, false, {3840, 2160}, &size) && !xess_render_resolution(107, false, {3840, 2160}, &size));
+  CHECK(size.x == 7);
+
+  XessInit init{};
+  init.output = {3840, 2160};
+  init.quality = XESS_ULTRA_PERFORMANCE;
+  init.flags = XESS_INVERTED_DEPTH | XESS_AUTO_EXPOSURE;
+  XessScales scales{{1, 1}, {2, -1}, 1};
+  XessExecute execute{};
+  execute.color = execute.motion = execute.depth = execute.output = &marker;
+  execute.jitter_x = 0.25f;
+  execute.jitter_y = -0.125f;
+  execute.exposure_scale = 1;
+  execute.width = 1280;
+  execute.height = 720;
+  ffxCreateUpscale context;
+  ffxDispatchUpscale frame;
+  PssrFrame out;
+  const ffxPoint before{0, 0};
+  const auto map = [&] {
+    if (!xess_map_frame(&init, &scales, &execute, &context, &frame)) return false;
+    frame.command_list = &marker;
+    return pssr_map_frame(&context, &frame, &before, &out);
+  };
+  CHECK(map() && out.render_width == 1280 && out.render_height == 720 && out.output_width == 3840 && out.output_height == 2160);
+  CHECK(Near(out.jitter[0], 0.25f) && Near(out.jitter[1], -0.125f) && Near(out.motion_scale[0], 2) && Near(out.motion_scale[1], -1));
+  CHECK(out.reverse_depth && out.auto_exposure && !out.reset && !out.shrink_motion && Near(out.pre_exposure, 1));
+  // Jitter in the game's own units, a cut, and a picture that already holds twice its light.
+  scales.jitter[0] = -2;
+  scales.exposure = 0.5f;
+  execute.reset = 1;
+  CHECK(map() && Near(out.jitter[0], -0.5f) && out.reset && Near(out.pre_exposure, 2));
+  // The scale of the picture counts only without XeSS's own exposure or a texture of the game's.
+  execute.exposure_scale = 0.25f;
+  CHECK(map() && Near(out.pre_exposure, 2));
+  init.flags = XESS_EXPOSURE_TEXTURE;
+  execute.exposure = &marker;
+  CHECK(map() && !out.auto_exposure && Near(out.pre_exposure, 2) && !out.reverse_depth);
+  init.flags = 0;
+  CHECK(map() && out.auto_exposure && Near(out.pre_exposure, 8));
+  // Motion the size of the output counts the output's pixels.
+  init.flags = XESS_HIGH_RES_MOTION;
+  scales.motion[0] = 3;
+  CHECK(map() && out.shrink_motion && Near(out.motion_scale[0], 1));
+  // Frames for XeSS itself.
+  init.flags = XESS_NDC_MOTION;
+  CHECK(!map());
+  init.flags = 0;
+  execute.output_base = {0, 8};
+  CHECK(!map());
 }
 }  // namespace
 
@@ -114,5 +191,7 @@ int main() {
   CHECK(refused([](auto& f) { f.render_size = {3841, 1080}; }));
   CHECK(refused([](auto& f) { f.pre_exposure = -1; }));
   CHECK(refused([](auto& f) { f.pre_exposure = NAN; }));
+
+  Xess();
   std::puts("fsr pssr map: ok");
 }
