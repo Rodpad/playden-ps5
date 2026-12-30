@@ -1,7 +1,7 @@
 From fb0bf5c65098059a0e7cc9bd75d8b83973239a7d Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 12:29:00 +0000
-Subject: [PATCH 1/4] Load PSSR's library for a title in PS5 Pro mode, and hand
+Subject: [PATCH 1/5] Load PSSR's library for a title in PS5 Pro mode, and hand
  games its call
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
@@ -256,7 +256,7 @@ index f803e13..b5fc822 100644
 From 4cbfa488e6cdbac2ef766b7e42f1f7f6c7565597 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 13:31:40 +0000
-Subject: [PATCH 2/4] Import PSSR's functions for the graphics driver
+Subject: [PATCH 2/5] Import PSSR's functions for the graphics driver
 
 sceKernelDlsym finds only what a module exports from the library named like it
 (0x80020003 for scePsmlMfsr2Init on 14.23); these are in libScePsml_mfsr2.
@@ -555,7 +555,7 @@ index 0000000..00cbafa
 From 349e778f8002e379dda5f8cfd2ff04a7dfca4661 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 14:50:23 +0000
-Subject: [PATCH 3/4] Start AGC with the Vulkan driver's version
+Subject: [PATCH 3/5] Start AGC with the Vulkan driver's version
 
 The library keeps two versions a process: with the title's own there was no room
 for PSSR's (0x8a6c0004).
@@ -599,7 +599,7 @@ index 574a43a..b2171cf 100644
 From 0a8a57187240ee5410864b6a20a3d6bbaaf0bd07 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 15:19:56 +0000
-Subject: [PATCH 4/4] Start PSSR before the /data grant
+Subject: [PATCH 4/5] Start PSSR before the /data grant
 
 libScePsml reads its network by a path of the title's sandbox, which the
 grant takes away. Started after it, it reported no error and crashed on the
@@ -775,6 +775,360 @@ index 6fd4aef..371c31c 100644
      PS5LOG_LOG("PW_WINE64 ntdll=%s prefix=%s exe=%s", config.ntdll_path, config.prefix,
                 launch.executable);
      {
+-- 
+2.43.0
+
+
+From 9d5866113ab6564948512365daeea4d2cc26c5d7 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 15:54:33 +0000
+Subject: [PATCH 5/5] Start PSSR after the grant, from the console's own
+ network folder
+
+The library starts a thread, and the grant's helper takes only a title with
+one, so a title that started PSSR first closed at once. Started after the
+grant, its answer for the sandbox word is "system", which leads to the
+console's folder. It asks for the same memory with and without the network
+when it finds none, and PSSR then stays off.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_013tqVSKvhR9YZQRiWEypk9K
+---
+ native/pw_psml_ps5.c     | 153 +++++++++++++++++++++++++++++++++++----
+ native/pw_psml_ps5.h     |  32 +++++---
+ native/wine64_main.c     |   2 +-
+ tests/test_pw_psml_ps5.c |  11 +++
+ 4 files changed, 173 insertions(+), 25 deletions(-)
+
+diff --git a/native/pw_psml_ps5.c b/native/pw_psml_ps5.c
+index cdf8155..f76ce9f 100644
+--- a/native/pw_psml_ps5.c
++++ b/native/pw_psml_ps5.c
+@@ -29,8 +29,23 @@ int pw_psml_functions_valid(const void *const functions[PW_PSML_FUNCTION_COUNT],
+     return 1;
+ }
+ 
++int pw_psml_import_slot(const void *data, size_t bytes, const void *function, size_t *offset)
++{
++    int found = 0;
++
++    if (!function) return 0;
++    for (size_t at = 0; at + sizeof(function) <= bytes; at += sizeof(function)) {
++        const void *value;
++        memcpy(&value, (const uint8_t *)data + at, sizeof(value));
++        if (value != function) continue;
++        if (!found++) *offset = at;
++    }
++    return found;
++}
++
+ #ifndef PW_PSML_PS5_HOST_TEST
+ #include "../wine/ps5/pw_wine_prx.h"
++#include <dirent.h>
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <stdio.h>
+@@ -38,6 +53,7 @@ int pw_psml_functions_valid(const void *const functions[PW_PSML_FUNCTION_COUNT],
+ #include <unistd.h>
+ 
+ #define PW_PSML_MODULE 0x0137u
++#define PW_PSML_NETWORK "common/psml_package"
+ #define PW_PSML_MEMORY_TYPE 12   /* as the driver takes all of its own */
+ 
+ int sceSysmoduleLoadModule(uint16_t id);
+@@ -50,8 +66,21 @@ size_t sceKernelGetDirectMemorySize(void);
+ int sceKernelAllocateDirectMemory(int64_t start, int64_t end, size_t bytes, size_t alignment, int type,
+                                   int64_t *offset);
+ int sceKernelReleaseDirectMemory(int64_t offset, size_t bytes);
++const char *sceKernelGetFsSandboxRandomWord(void);
++int sceKernelMprotect(const void *address, size_t bytes, int protection);
+ 
+ static int32_t library = -1;   /* libScePsml, once the preload has it */
++static const void *functions[PW_PSML_FUNCTION_COUNT + 1];   /* and the shared resources */
++
++/* What the library is told its sandbox word is, and how often it asked. */
++static char answer[64];
++static unsigned asked;
++
++static const char *sandbox_word(void)
++{
++    asked++;
++    return answer;
++}
+ 
+ /* The library's records (PS5_Mesa's radv_ps5_psml.c has the others). */
+ struct requirement { uint64_t bytes, alignment, count; };
+@@ -65,17 +94,31 @@ struct shared_param {
+ };
+ 
+ /* What every upscale shares, for outputs up to 4K: the network among it. */
+-static void *share(const void *const functions[PW_PSML_FUNCTION_COUNT], void (*log)(const char *line))
++static void *share(const char *word, void (*log)(const char *line))
+ {
+     static struct block blocks[256];
+     struct shared_param param = { .width = 3840, .height = 2160 };
+-    struct requirement need = {0};
++    struct requirement need = {0}, without = {0};
+     int64_t offset = -1;
+     uint64_t bytes = 0;
+     void *shared = NULL;
+-    char line[160];
+-    int status = ((int (*)(struct requirement *, const struct shared_param *))(uintptr_t)functions[1])(&need, &param);
++    char line[224];
++    int (*const requirement)(struct requirement *, const struct shared_param *) =
++        (int (*)(struct requirement *, const struct shared_param *))(uintptr_t)functions[1];
++    int status;
+ 
++    /* Without its network the library reports no error, only less memory, and
++     * crashes later: so ask it for that answer too. */
++    snprintf(answer, sizeof(answer), "%s", "-");
++    status = requirement(&without, &param);
++    snprintf(answer, sizeof(answer), "%s", word);
++    if (status == 0) status = requirement(&need, &param);
++    if (status == 0 && need.count == without.count) {
++        snprintf(line, sizeof(line), "no network by the word %s: %llu blocks, asked %u times", word,
++                 (unsigned long long)need.count, asked);
++        if (log) log(line);
++        return NULL;
++    }
+     if (status == 0 && need.bytes && need.count && need.count <= sizeof(blocks) / sizeof(blocks[0])) {
+         bytes = need.bytes * need.count;
+         status = sceKernelAllocateDirectMemory(0, (int64_t)sceKernelGetDirectMemorySize(), bytes, need.alignment,
+@@ -92,8 +135,8 @@ static void *share(const void *const functions[PW_PSML_FUNCTION_COUNT], void (*l
+             }
+         }
+     }
+-    snprintf(line, sizeof(line), "shared resources: %#x, %llu blocks of %llu bytes at %p", (unsigned)status,
+-             (unsigned long long)need.count, (unsigned long long)need.bytes, shared);
++    snprintf(line, sizeof(line), "shared resources by the word %s: %#x, %llu blocks (%llu without the network) at %p",
++             word, (unsigned)status, (unsigned long long)need.count, (unsigned long long)without.count, shared);
+     if (log) log(line);
+     return shared;
+ }
+@@ -130,21 +173,20 @@ void pw_psml_ps5_preload(const char *param_path, void (*log)(const char *line))
+     library = handle;
+ }
+ 
+-void pw_psml_ps5_bind(const char *directory, void (*log)(const char *line))
++int pw_psml_ps5_load(const char *directory, void (*log)(const char *line))
+ {
+-    static const void *functions[PW_PSML_FUNCTION_COUNT + 1];   /* and the shared resources */
+     uint8_t info[PW_PRX_MODULE_INFO_BYTES] = {0};
+     const uint64_t size = sizeof(info);
+     PwPrxSegment segments[PW_PRX_MAX_SEGMENTS];
+     const PwPrxDescriptor *descriptor = NULL;
+     const void *(*function)(unsigned int);
+     void *reference = NULL;
+-    char path[320], line[192], value[24];
++    char path[320], line[192];
+     uint32_t count = 0;
+     int32_t module;
+-    int found, result = 0, status, valid;
++    int found, result = 0, valid;
+ 
+-    if (library < 0) return;
++    if (library < 0) return 0;
+     found = sceKernelDlsym(library, "scePsmlMfsrInit", &reference);
+     if (found != 0) reference = NULL;
+     snprintf(path, sizeof(path), "%s/pw_psml.prx", directory);
+@@ -152,28 +194,109 @@ void pw_psml_ps5_bind(const char *directory, void (*log)(const char *line))
+     snprintf(line, sizeof(line), "imports module=%#x scePsmlMfsrInit=%#x %p", (unsigned)module, (unsigned)found,
+              reference);
+     if (log) log(line);
+-    if (module <= 0) return;
++    if (module <= 0) return 0;
+     memcpy(info, &size, sizeof(size));
+     if (sceKernelGetModuleInfo(module, info) != 0 ||
+         pw_prx_parse_module_info(info, NULL, segments, &count) != PW_PRX_OK ||
+         pw_prx_find_descriptor(segments, count, &descriptor) != PW_PRX_OK ||
+         !(function = (const void *(*)(unsigned int))(uintptr_t)pw_prx_lookup(descriptor, "pw_psml_function"))) {
+         if (log) log("imports module has no export descriptor");
+-        return;
++        return 0;
+     }
+     for (unsigned int i = 0; i < PW_PSML_FUNCTION_COUNT; i++) functions[i] = function(i);
+     valid = pw_psml_functions_valid(functions, (uintptr_t)reference);
+     snprintf(line, sizeof(line), "functions %p %p %p %p %p %p %p %p valid=%d", functions[0], functions[1], functions[2],
+              functions[3], functions[4], functions[5], functions[6], functions[7], valid);
+     if (log) log(line);
+-    if (!valid) return;
++    return valid;
++}
++
++/* How many files of root's network folder this process can open. */
++static int network_files(const char *word)
++{
++    char path[384];
++    DIR *folder;
++    int files = 0;
++
++    snprintf(path, sizeof(path), "/%s/" PW_PSML_NETWORK, word);
++    if (!(folder = opendir(path))) return 0;
++    for (const struct dirent *entry; (entry = readdir(folder));) {
++        int fd;
++        if (entry->d_name[0] == '.') continue;
++        snprintf(path, sizeof(path), "/%s/" PW_PSML_NETWORK "/%s", word, entry->d_name);
++        if ((fd = open(path, O_RDONLY)) < 0) continue;
++        files++;
++        close(fd);
++    }
++    closedir(folder);
++    return files;
++}
++
++/* From here on the library gets its sandbox word from sandbox_word. */
++static int answer_for_library(void (*log)(const char *line))
++{
++    uint8_t info[PW_PRX_MODULE_INFO_BYTES] = {0};
++    const uint64_t size = sizeof(info);
++    PwPrxSegment segments[PW_PRX_MAX_SEGMENTS];
++    const void *(*const answer_with)(void) = (const void *(*)(void))sandbox_word;
++    uint32_t count = 0;
++    void **slot = NULL;
++    int found = 0, protection = 0, status = 0;
++    char line[128];
++
++    memcpy(info, &size, sizeof(size));
++    if (sceKernelGetModuleInfo(library, info) == 0 &&
++        pw_prx_parse_module_info(info, NULL, segments, &count) == PW_PRX_OK) {
++        for (uint32_t i = 0; i < count; i++) {
++            size_t offset = 0;
++            const int here = segments[i].protection & 1 ?
++                pw_psml_import_slot(segments[i].address, segments[i].size,
++                                    (const void *)(uintptr_t)sceKernelGetFsSandboxRandomWord, &offset) : 0;
++            if (here) {
++                slot = (void **)((uintptr_t)segments[i].address + offset);
++                protection = (int)segments[i].protection;
++            }
++            found += here;
++        }
++    }
++    if (found == 1) {
++        const void *const page = (const void *)((uintptr_t)slot & ~(uintptr_t)0x3fff);
++        if (!(protection & 2)) status = sceKernelMprotect(page, 0x4000, 3);
++        if (status == 0) {
++            memcpy(slot, &answer_with, sizeof(answer_with));
++            if (!(protection & 2)) (void)sceKernelMprotect(page, 0x4000, protection);
++        }
++    }
++    snprintf(line, sizeof(line), "sandbox word: %d imports at %p, protect %#x", found, (void *)slot, (unsigned)status);
++    if (log) log(line);
++    return found == 1 && status == 0;
++}
++
++void pw_psml_ps5_start(const char *word, void (*log)(const char *line))
++{
++    char own[64], line[224], value[24];
++    int here, console, status;
++
++    snprintf(own, sizeof(own), "%s", sceKernelGetFsSandboxRandomWord());
++    here = network_files(own);
++    console = network_files("system");
++    snprintf(line, sizeof(line), "network files: %d in the title's sandbox, %d in the console's folder", here, console);
++    if (log) log(line);
++    if (!word) word = here ? own : "system";
++    if ((!here && !console) || !answer_for_library(log)) return;
++    snprintf(answer, sizeof(answer), "%s", word);
+     status = ((int (*)(void))(uintptr_t)functions[0])();
+     snprintf(line, sizeof(line), "scePsmlMfsr2Init: %#x", (unsigned)status);
+     if (log) log(line);
+     if (status != 0) return;
+-    functions[PW_PSML_FUNCTION_COUNT] = share(functions, log);
++    functions[PW_PSML_FUNCTION_COUNT] = share(word, log);
+     if (!functions[PW_PSML_FUNCTION_COUNT]) return;
+     snprintf(value, sizeof(value), "%llx", (unsigned long long)(uintptr_t)functions);
+     setenv("PW_PSML_LIBRARY", value, 1);
+ }
++
++const void *const *pw_psml_ps5_functions(void)
++{
++    return functions;
++}
+ #endif
+diff --git a/native/pw_psml_ps5.h b/native/pw_psml_ps5.h
+index 2ad13f8..9a09b55 100644
+--- a/native/pw_psml_ps5.h
++++ b/native/pw_psml_ps5.h
+@@ -39,14 +39,28 @@ void pw_psml_ps5_preload(const char *param_path, void (*log)(const char *line));
+  * import the system left unbound is not. */
+ int pw_psml_functions_valid(const void *const functions[PW_PSML_FUNCTION_COUNT], uintptr_t reference);
+ 
+-/* Loads pw_psml.prx from directory, starts the library, makes its shared
+- * resources and sets PW_PSML_LIBRARY if all of it worked. Does nothing when
+- * the preload found no library.
++/* Loads pw_psml.prx from directory, for the functions. 0 when it did not
++ * work, and when the preload found no library. */
++int pw_psml_ps5_load(const char *directory, void (*log)(const char *line));
++
++/* Then starts the library, makes its shared resources and sets
++ * PW_PSML_LIBRARY if all of it worked; otherwise PSSR stays off.
+  *
+- * Before the /data grant too, so the title carries pw_psml.prx: the library
+- * reads its network from /<sandbox word>/common/psml_package, which is not
+- * there once the grant has made the console's own root the title's. Started
+- * after it, the library reported no error, asked for two blocks less, and
+- * crashed on the first upscale (Clair Obscur, 2026-12-30). */
+-void pw_psml_ps5_bind(const char *directory, void (*log)(const char *line));
++ * The library reads its network from /<sandbox word>/common/psml_package,
++ * which is not there once the /data grant has made the console's own root the
++ * title's: it then reports no error, asks for two blocks less and crashes on
++ * the first upscale (Clair Obscur, 2026-12-30; the same in a test title).
++ * Nor can it start before the grant: it starts a thread, and the helper takes
++ * only a title with one. So its import of sceKernelGetFsSandboxRandomWord
++ * goes to a function of the title that answers "system" where the title's own
++ * word leads nowhere, and the path is the console's own folder. word is for
++ * tests: NULL, or the answer to give. */
++void pw_psml_ps5_start(const char *word, void (*log)(const char *line));
++
++/* How often function stands in data, as the slot of a module's import does;
++ * offset gets the first. */
++int pw_psml_import_slot(const void *data, size_t bytes, const void *function, size_t *offset);
++
++/* The table that PW_PSML_LIBRARY names. */
++const void *const *pw_psml_ps5_functions(void);
+ #endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 371c31c..9ae0c35 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -2291,7 +2291,6 @@ int main(int argc, char **argv)
+     }
+     pw_hid_ps5_preload(hid_log);   /* before the /data grant changes the title's credentials */
+     pw_psml_ps5_preload("/app0/sce_sys/param.json", psml_log);   /* PSSR, for a title in PS5 Pro mode */
+-    pw_psml_ps5_bind("/app0/sce_module", psml_log);   /* starts it while it still finds its network */
+     pw_osk_ps5_preload(osk_log);   /* the dialog's module is a system module too */
+     {
+         /* The grant shows the sandboxes and hides /app0: see pw_title_sandbox.h. */
+@@ -2743,6 +2742,7 @@ int main(int argc, char **argv)
+         if (stat(ntdll_path, &st) == 0) break;
+         PS5LOG_LOG("PW_WINE64 runtime not at %s", ntdll_dir);
+     }
++    if (pw_psml_ps5_load(ntdll_dir, psml_log)) pw_psml_ps5_start(NULL, psml_log);
+     PS5LOG_LOG("PW_WINE64 ntdll=%s prefix=%s exe=%s", config.ntdll_path, config.prefix,
+                launch.executable);
+     {
+diff --git a/tests/test_pw_psml_ps5.c b/tests/test_pw_psml_ps5.c
+index 18e8280..f58875c 100644
+--- a/tests/test_pw_psml_ps5.c
++++ b/tests/test_pw_psml_ps5.c
+@@ -31,6 +31,17 @@ int main(void)
+         f[5] = (const void *)(uintptr_t)0x200000000;
+         assert(!pw_psml_functions_valid(f, 0));
+     }
++    {
++        const void *data[4] = { NULL, &data[1], NULL, &data[3] };
++        size_t offset = 99;
++
++        assert(pw_psml_import_slot(data, sizeof(data), &data[3], &offset) == 1 && offset == 3 * sizeof(data[0]));
++        assert(pw_psml_import_slot(data, sizeof(data) - 1, &data[3], &offset) == 0);
++        /* A function that was not found is not an empty slot. */
++        assert(pw_psml_import_slot(data, sizeof(data), NULL, &offset) == 0);
++        data[2] = &data[1];
++        assert(pw_psml_import_slot(data, sizeof(data), &data[1], &offset) == 2 && offset == sizeof(data[0]));
++    }
+     puts("pw_psml_ps5: ok");
+     return 0;
+ }
 -- 
 2.43.0
 

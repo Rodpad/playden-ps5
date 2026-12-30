@@ -29,7 +29,7 @@ The runtime kit (capability `fsr-pssr`) has three parts of it, all in `tools/kit
 - `ps5-mesa.patch`: the Vulkan driver replaces that marker with the commands Sony's `libScePsml` writes for PSSR.
 - `prospero-win.patch`: the title loads `libScePsml` at its start when its `param.json` puts it in PS5 Pro mode
   (`src/runtime/title_parameters.h`). Its functions are in a second library of that module, `libScePsml_mfsr2`, where
-  `sceKernelDlsym` doesn't look, so `pw_psml.prx` in the title imports them and the title tells the driver where they
+  `sceKernelDlsym` doesn't look, so `pw_psml.prx` in the runtime imports them and the title tells the driver where they
   are. `native-tool.patch` lets the module builder (ps5-native-app-boilerplate) name that library.
 
 PSSR needs one of the two versions that the graphics library (`sceAgcInit`) keeps for a process, so the title and the
@@ -38,7 +38,10 @@ the camera's near and far distances are above 0 and far is the larger (`0x8a8100
 
 The library reads its network from `/<random word>/common/psml_package`, a folder of the title's sandbox. The wider file
 access that Playden's titles get at their start replaces that view, and PSSR started after it reports no error but crashes
-on its first frame. So the title starts the library and makes its shared resources before it asks for that access.
+on its first frame. PSSR can't start before it either: it starts a thread, and the helper that gives the access takes only
+a title with one. So the title starts PSSR afterwards and answers the library's question for the random word
+(`sceKernelGetFsSandboxRandomWord`) with `system`, which leads to the console's own copy. If the library's need for memory
+is the same with and without the network, it didn't find it, and PSSR stays off.
 
 A crash inside PSSR doesn't take the game down: Wine ends the call, the library tells the driver to give PSSR up for the
 rest of the run, and the frame goes to the game's own FSR.

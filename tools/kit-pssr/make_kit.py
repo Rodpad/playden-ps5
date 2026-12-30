@@ -54,14 +54,13 @@ def main():
             raise SystemExit("the title build and the kit differ in " + name)
     put(args.title / "eboot.bin", title / "eboot.bin")
     put(args.title / "native-title-build.json", title / "native-title-build.json")
-    # In the title, not the runtime: it is loaded before the title can see /data.
-    put(args.imports, title / "sce_module/pw_psml.prx", 0o755)
     variant["wrapper_revision"] = build["source_revision"]
     manifest["sources"]["wrapper"]["revision"] = build["source_revision"]
     manifest["sources"]["vulkan_pssr"] = {"revision": args.driver_revision, "source": "tools/kit-pssr"}
 
     runtime = args.output / manifest["runtime"]["path"]
     put(args.driver, runtime / "lib/wine/x86_64-unix/libvulkan.prx")
+    put(args.imports, runtime / "lib/wine/x86_64-unix/pw_psml.prx", 0o755)
     for name in LIBRARIES:
         put(args.libraries / name, runtime / "lib/wine/x86_64-windows" / name)
     for side in ("x86_64-unix", "x86_64-windows"):
