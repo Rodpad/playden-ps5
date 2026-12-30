@@ -32,7 +32,7 @@ int sceKernelAllocateDirectMemory(int64_t, int64_t, size_t, size_t, int, int64_t
 int sceKernelReleaseDirectMemory(int64_t, size_t);
 
 #define LOG_PATH "/app0/pssr-test.txt"
-enum { MODES = 5 };
+enum { MODES = 4 };
 static FILE *out;
 static int mode, fails, passed;
 static const char *volatile step = "start";
@@ -529,7 +529,7 @@ static bool full_test(void)
    begin(); radv_ps5_CmdSetCheckpoint(cb, &call); vkEndCommandBuffer(cb);
    say("query: 0x%08x", (unsigned)call.result);
    if (call.result) { fails++; return false; }
-   if (mode != 4) {
+   if (true) { /* the full test is known */
       if (!make(1920, 1080, 3840, 2160)) return false;
       const struct setup s = {"4K first", {1, 1}, {1, 1}, 1, {0, 0}, RADV_PS5_PSSR_REVERSE_DEPTH, 1, 2};
       return sequence(&s, true).status == 0;
@@ -620,41 +620,93 @@ static void crashed(int s, siginfo_t *i, void *c)
 }
 char *sceKernelGetFsSandboxRandomWord(void);
 static const void *library_table[9];
-/* The library's start with another sandbox word for Init (how & 1) and for the shared resources (how & 2). */
-static void start_with(const char *other, int how)
+int sceKernelDlsym(int32_t, const char *, void **);
+int sceKernelGetModuleInfo(int32_t, void *);
+int sceKernelMprotect(const void *, size_t, int);
+int sceSysmoduleGetModuleHandleInternal(uint32_t, int32_t *);
+/* libScePsml's own segments, and in them the slots that hold a function it imports. */
+static struct segment { uint8_t *at; uint32_t bytes, protection; } segments[4];
+static uint32_t segment_count;
+static bool find_segments(void)
 {
-   char *const word = sceKernelGetFsSandboxRandomWord();
-   char keep[64];
-   snprintf(keep, sizeof keep, "%s", word);
-   char hex[100]; for (int i = 0; i < 32; i++) sprintf(hex + 3 * i, "%02x ", (unsigned char)word[i]);
-   say("word %s at %p: %s", word, (void *)word, hex);
-   for (size_t i = strlen(word); i <= strlen(other); i++) if (word[i]) { say("no room for %s", other); return; }
-   at("write the word");
-   strcpy(word, other);
-   say("written; the function now answers %s at %p", sceKernelGetFsSandboxRandomWord(), (void *)sceKernelGetFsSandboxRandomWord());
-   char p[200]; snprintf(p, sizeof p, "/%s/common/psml_package", word); say("%s: %d", p, access(p, R_OK));
-   if (!(how & 1)) strcpy(word, keep);
-   memcpy(library_table, pw_psml_ps5_functions(), 8 * sizeof *library_table);
-   at("init");
-   say("init with %s: 0x%08x", word, (unsigned)((int (*)(void))(uintptr_t)library_table[0])());
-   strcpy(word, how & 2 ? other : keep);
-   struct requirement need = {0};
-   struct shared_param shared = {.w = 3840, .h = 2160};
-   at("requirement");
-   int e = ((int (*)(void *, const void *))(uintptr_t)library_table[1])(&need, &shared);
-   say("requirement with %s: 0x%08x, %llu blocks", word, (unsigned)e, (unsigned long long)need.count);
-   int64_t base = -1;
-   static struct block b[256];
-   if (e || !need.count || need.count > 256 || (e = sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), need.bytes * need.count, need.alignment, 12, &base))) { say("no memory 0x%08x", (unsigned)e); return; }
-   for (uint64_t i = 0; i < need.count; i++) b[i] = (struct block){(uint64_t)base + i * need.bytes, need.bytes};
-   shared.blocks = b; shared.count = need.count;
-   at("shared");
-   void *made = NULL;
-   e = ((int (*)(void **, const void *))(uintptr_t)library_table[2])(&made, &shared);
-   say("shared with %s: 0x%08x %p", word, (unsigned)e, made);
-   strcpy(word, keep);
-   library_table[8] = made;
-   if (made) { char t[24]; snprintf(t, sizeof t, "%llx", (unsigned long long)(uintptr_t)library_table); setenv("PW_PSML_LIBRARY", t, 1); }
+   int32_t handle = -1;
+   if (sceSysmoduleGetModuleHandleInternal(0x137, &handle) || handle < 0) sceSysmoduleGetModuleHandleInternal(0x80000137u, &handle);
+   uint8_t info[0x160] = {0};
+   *(uint64_t *)info = sizeof info;
+   const int e = sceKernelGetModuleInfo(handle, info);
+   memcpy(&segment_count, info + 0x148, 4);
+   say("module %d info 0x%08x, name %.40s, %u segments", (int)handle, (unsigned)e, (char *)info + 8, segment_count);
+   if (e || segment_count > 4) { segment_count = 0; return false; }
+   memcpy(segments, info + 0x108, 16 * segment_count);
+   for (uint32_t i = 0; i < segment_count; i++) say("segment %u: %p, %x bytes, protection %x", i, (void *)segments[i].at, segments[i].bytes, segments[i].protection);
+   return true;
+}
+static unsigned find_slots(const void *function, void ***slots, unsigned most)
+{
+   unsigned n = 0;
+   for (uint32_t i = 0; i < segment_count; i++) {
+      if (!(segments[i].protection & 1)) continue;
+      for (uint32_t o = 0; o + 8 <= segments[i].bytes; o += 8)
+         if (*(void **)(segments[i].at + o) == function && n < most) slots[n++] = (void **)(segments[i].at + o);
+   }
+   return n;
+}
+static bool put_slot(void **slot, void *value)
+{
+   uint32_t protection = 0;
+   for (uint32_t i = 0; i < segment_count; i++)
+      if ((uint8_t *)slot >= segments[i].at && (uint8_t *)slot < segments[i].at + segments[i].bytes) protection = segments[i].protection;
+   if (!(protection & 2)) {
+      const int e = sceKernelMprotect((void *)((uintptr_t)slot & ~(uintptr_t)0x3fff), 0x4000, 3);
+      say("slot %p protection %x, mprotect 0x%08x", (void *)slot, protection, (unsigned)e);
+      if (e) return false;
+   }
+   *slot = value;
+   return *slot == value;
+}
+static void *imported[64];
+enum { WORD, OPEN, OPEN_, SCE_OPEN, STAT, SCE_STAT, FOPEN, SCE_THREAD, THREAD, REST };
+static const char *const names[] = {"sceKernelGetFsSandboxRandomWord", "open", "_open", "sceKernelOpen", "stat", "sceKernelStat", "fopen", "scePthreadCreate", "pthread_create",
+   "sceKernelRead", "read", "_read", "sceKernelFstat", "fstat", "sceKernelMmap", "mmap", "sceKernelClose", "sceKernelLseek", "sceKernelAioSubmitReadCommands", "sceKernelMapNamedDirectMemory",
+   "sceKernelBatchMap", "sceKernelMapDirectMemory", "sceKernelGetdents", "sceKernelLoadStartModule", "sceKernelUsleep", "getenv", "snprintf", "sceKernelDlsym"};
+enum { NAMES = sizeof names / sizeof *names };
+static char another[64];
+static char *other_word(void) { return another; }
+static char *told_word(void) { char *w = ((char *(*)(void))imported[WORD])(); say("HOOK word: %s from %p", w, __builtin_return_address(0)); return w; }
+#define HOOK(id, label) static int hook_##id(const char *p, int f, int m) { const int e = ((int (*)(const char *, int, int))imported[id])(p, f, m); say("HOOK " label " %s: 0x%x", p, (unsigned)e); return e; }
+HOOK(OPEN, "open") HOOK(OPEN_, "_open") HOOK(SCE_OPEN, "sceKernelOpen")
+#define HOOK2(id, label) static int hook_##id(const char *p, void *q) { const int e = ((int (*)(const char *, void *))imported[id])(p, q); say("HOOK " label " %s: 0x%x", p, (unsigned)e); return e; }
+HOOK2(STAT, "stat") HOOK2(SCE_STAT, "sceKernelStat")
+static void *hook_FOPEN(const char *p, const char *m) { void *f = ((void *(*)(const char *, const char *))imported[FOPEN])(p, m); say("HOOK fopen %s: %p", p, f); return f; }
+static int hook_SCE_THREAD(void *t, void *a, void *f, void *x, const char *n) { const int e = ((int (*)(void *, void *, void *, void *, const char *))imported[SCE_THREAD])(t, a, f, x, n); say("HOOK scePthreadCreate %s: 0x%x", n ? n : "-", (unsigned)e); return e; }
+static int hook_THREAD(void *t, void *a, void *f, void *x) { const int e = ((int (*)(void *, void *, void *, void *))imported[THREAD])(t, a, f, x); say("HOOK pthread_create: %d", e); return e; }
+static void *const hooks[] = {(void *)told_word, (void *)hook_OPEN, (void *)hook_OPEN_, (void *)hook_SCE_OPEN, (void *)hook_STAT, (void *)hook_SCE_STAT, (void *)hook_FOPEN, (void *)hook_SCE_THREAD, (void *)hook_THREAD};
+/* Which of the names the library imports; with put, the first of them get a function that says what it is asked. */
+static void imports(const char *when, bool put)
+{
+   for (unsigned n = 0; n < NAMES; n++) {
+      static const int32_t handles[] = {0x2001, 1, 2, 3};
+      for (unsigned h = 0; h < 4 && !imported[n]; h++) { void *f = NULL; if (!sceKernelDlsym(handles[h], names[n], &f) && f) imported[n] = f; }
+      void **slots[8];
+      const unsigned found = imported[n] ? find_slots(imported[n], slots, 8) : 0;
+      say("%s: %s %p in %u slots%s", when, names[n], imported[n], found, found ? "" : " (none)");
+      for (unsigned i = 0; i < found; i++) {
+         say("   slot %p", (void *)slots[i]);
+         if (put && n < REST && !put_slot(slots[i], hooks[n])) say("   NOT CHANGED");
+      }
+   }
+}
+/* The library with another answer to its question for the sandbox word. False: it could not be changed. */
+static bool other_answer(const char *word)
+{
+   snprintf(another, sizeof another, "%s", word);
+   if (!imported[WORD]) sceKernelDlsym(0x2001, names[WORD], &imported[WORD]);
+   void **slots[8];
+   const unsigned n = find_slots(imported[WORD], slots, 8);
+   bool all = n > 0;
+   for (unsigned i = 0; i < n; i++) all &= put_slot(slots[i], (void *)other_word);
+   say("word %s in %u slots: %s", word, n, all ? "changed" : "NOT CHANGED");
+   return all;
 }
 int main(void)
 {
@@ -665,8 +717,8 @@ int main(void)
    /* All in one file, in the order it was written: the library says on stdout when it loads its network. */
    if (freopen(LOG_PATH, "a", stdout)) setvbuf(stdout, NULL, _IOLBF, 0);
    if (freopen(LOG_PATH, "a", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
-   static const char *const names[MODES] = {"no network folder", "no network folder at Init", "no network folder at the shared resources", "another path to it", "the title's own start, full test"};
-   say("PSSRTEST mode %d: %s", mode, names[mode]);
+   static const char *const titles[MODES] = {"what the library asks for", "no network folder", "another path to it", "nothing changed"};
+   say("PSSRTEST mode %d: %s", mode, titles[mode]);
    step_at = time(NULL);
    pthread_t w; pthread_create(&w, NULL, watchdog, NULL);
    struct sigaction sa = {.sa_sigaction = crashed, .sa_flags = SA_SIGINFO};
@@ -676,11 +728,17 @@ int main(void)
    at("load");
    if (!pw_psml_ps5_load("/app0/sce_module", psml_log)) { say("MODE %d FAILED: no functions", mode); next_mode(); }
    if (mode == 0) look("sandbox");
+   at("segments");
+   if (!find_segments()) { say("MODE %d FAILED: no segments", mode); next_mode(); }
+   char *const own = sceKernelGetFsSandboxRandomWord();
    char other[64];
-   snprintf(other, sizeof other, "./%s", sceKernelGetFsSandboxRandomWord());
-   if (mode < 3) start_with("nowhere", mode == 0 ? 3 : mode);
-   else if (mode == 3) start_with(other, 3);
-   else pw_psml_ps5_start(psml_log);
+   snprintf(other, sizeof other, mode == 1 ? "nowhere" : "./%s", own);
+   at("imports");
+   if (mode == 0) imports("before", true);
+   else if (mode < 3 && !other_answer(other)) { say("MODE %d FAILED: word NOT CHANGED", mode); next_mode(); }
+   at("start");
+   pw_psml_ps5_start(psml_log);
+   if (mode == 0) { at("imports after"); imports("after", false); }
    if (!psml()) { say("MODE %d FAILED: not started", mode); next_mode(); }
    at("agc");
    agc("8", 8, 0);

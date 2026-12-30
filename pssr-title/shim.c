@@ -8,7 +8,10 @@ int sceAgcInit(uintptr_t a,uint32_t b){(void)b;return a<=20?0:0;}
 int sceKernelDebugOutText(int c,const char*t){(void)c;return fputs(t,stdout);}
 int sceSystemServiceLoadExec(const char*p,char*const a[]){if(a){fflush(stdout);execl("/proc/self/exe","t",(char*)0);}exit(p[0]!='e');}
 int sceSysmoduleGetModuleHandleInternal(uint32_t i,int32_t*h){(void)i;*h=210;return 0;}
-int sceKernelDlsym(int32_t h,const char*n,void**o){(void)h;(void)n;(void)o;return -1;}
+char*sceKernelGetFsSandboxRandomWord(void);static void*slot_page[4]={0,(void*)sceKernelGetFsSandboxRandomWord};
+int sceKernelDlsym(int32_t h,const char*n,void**o){if(h!=0x2001)return -1;*o=dlsym(RTLD_DEFAULT,n);return *o?0:-1;}
+int sceKernelMprotect(const void*a,size_t b,int p){(void)a;(void)b;(void)p;return 0;}
+int sceKernelGetModuleInfo(int32_t h,void*i){(void)h;*(uint32_t*)((char*)i+0x148)=1;*(void**)((char*)i+0x108)=slot_page;*(uint32_t*)((char*)i+0x110)=32;*(uint32_t*)((char*)i+0x114)=3;return 0;}
 int64_t sceKernelGetDirectMemorySize(void){return 1<<30;}
 int sceKernelAllocateDirectMemory(int64_t a,int64_t b,size_t c,size_t d,int e,int64_t*o){(void)a;(void)b;(void)c;(void)d;(void)e;*o=0;return 0;}
 int sceKernelReleaseDirectMemory(int64_t a,size_t b){(void)a;(void)b;return 0;}
