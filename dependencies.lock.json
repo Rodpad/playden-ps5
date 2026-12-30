@@ -250,8 +250,8 @@
     "kit_id": "playden-kit",
     "published": false,
     "status": "Kit 0.52 with PSSR for FSR and with HDR output (not a released kit; made from the released 0.52, manifest 8d23066e, by tools/kit-pssr/make_kit.py, see pssr below), installed as playden-kit. Kit 0.51 with Wine and the any-title shell of prospero-win 147b252 (Wine 1078 and 1079, thread_scheduling for DEATHLOOP), RADV from PS5_Mesa ee4ab404 (unlocked presenting for DEATHLOOP), and the root helper built by ps5-payload-sdk master dfcd88c5 with the lazy IOMMU search, so it starts faster. Zink from PS5_Mesa 542a959c and DXVK v2.6.2-fence-fix.2 are unchanged. Denuvo games still need kstuff-ng's Syscall User Dispatch (kekcall 8) and DRM system calls on. Bottles need no Recreate.",
-    "manifest_sha256": "a03d9d517381901dde4ae4c01b9b4927bd39c089ca1cdbe7c921b9063a6e9fad",
-    "files_sha256": "aa2aeb3593e069e422f4f603945d7ccdc3f75ff42ff81b498aa3033e0c31fe92",
+    "manifest_sha256": "0de09dc2b996ec1337ad919a1dc7ad55a6e552ef47fa4db576cbcd2a8f8b4663",
+    "files_sha256": "e077c7ec484526ce03f92f0b5c11799b99d7fc21ce47d2c4bdb8aef3ddfcce23",
     "console_root": "/data/playden/kits/playden-kit",
     "firmware": [
       "13.60"
@@ -316,7 +316,7 @@
       "base_manifest_sha256": "8d23066e4cbc0d14c9a8c46cbd320ae13e09ae37dcae31241d0f3492dae7502e",
       "wrapper_revision": "d2281fecc6b5094e71539ba37ae93a1ddec315a1",
       "wrapper_patch": "tools/kit-pssr/prospero-win.patch, on prospero-win 147b252: the title's eboot.bin (wrapper_revision; the patch's last commit is only in libvulkan.prx), the Vulkan driver's entry points and pw_psml.prx (tools/build_psml_prx.sh, whose module builder needs tools/kit-pssr/native-tool.patch)",
-      "ps5_mesa_revision": "23ac572886361690dcc12ec2f9dae5cb5bcdf4c2",
+      "ps5_mesa_revision": "a7dcf516b1adfe6e84cd3a95161622dc4becf20c",
       "ps5_mesa_patch": "tools/kit-pssr/ps5-mesa.patch, on PS5_Mesa ee4ab404: libvulkan.prx",
       "libraries": "tools/kit-pssr/fsr/build.sh with mingw-w64 GCC 13: amd_fidelityfx_dx12.dll, amd_fidelityfx_loader_dx12.dll and amd_fidelityfx_upscaler_dx12.dll"
     },

@@ -1,7 +1,7 @@
 From 410200d00f13c68aa4ab8c7f66ea3458a9a2e408 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 12:20:39 +0000
-Subject: [PATCH 1/6] radv/ps5: PSSR from a command buffer
+Subject: [PATCH 1/7] radv/ps5: PSSR from a command buffer
 
 ---
  src/amd/vulkan/meson.build                  |   3 +
@@ -1242,7 +1242,7 @@ index e3063d7..d284a2f 100644
 From 5617d64f283c5b663eac1b08fcea63d4d833ca0f Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 13:31:39 +0000
-Subject: [PATCH 2/6] radv/ps5: take PSSR's functions from the title
+Subject: [PATCH 2/7] radv/ps5: take PSSR's functions from the title
 
 They are in libScePsml's second library, where sceKernelDlsym does not look.
 
@@ -1317,7 +1317,7 @@ index 3dd133f..96a4cfb 100644
 From 30984dc0b2c477da186f39dbbdef0aa31018a6e7 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 14:50:23 +0000
-Subject: [PATCH 3/6] radv/ps5: give PSSR the camera's near and far distances
+Subject: [PATCH 3/7] radv/ps5: give PSSR the camera's near and far distances
 
 The library refuses a frame without them (0x8a81000d): both must be above 0 and
 far the larger.
@@ -1415,7 +1415,7 @@ index c9eee6b..e8cc687 100644
 From b77c2743b806a8fcf3d346544419272684290487 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 15:13:11 +0000
-Subject: [PATCH 4/6] radv/ps5: let PSSR be given up after a call that crashed
+Subject: [PATCH 4/7] radv/ps5: let PSSR be given up after a call that crashed
 
 Wine ends a driver call that crashes in the middle, so libScePsml's crash
 left PSSR's lock held and the game's next FSR context waited on it for ever
@@ -1648,7 +1648,7 @@ index e8cc687..94b1ec4 100644
 From 790c48105f99732396fd40ec34f6ec087828b5c6 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 15:19:56 +0000
-Subject: [PATCH 5/6] radv/ps5: take PSSR's shared resources from the title
+Subject: [PATCH 5/7] radv/ps5: take PSSR's shared resources from the title
 
 libScePsml only finds its network before the title has its /data grant, so the
 title makes them, and the driver uses those.
@@ -1736,7 +1736,7 @@ index a7249ff..476e079 100644
 From 23ac572886361690dcc12ec2f9dae5cb5bcdf4c2 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 21:30:28 +0000
-Subject: [PATCH 6/6] wsi/videoout: show swapchains in HDR10, SDR ones
+Subject: [PATCH 6/7] wsi/videoout: show swapchains in HDR10, SDR ones
  converted
 
 MESA_VIDEOOUT_HDR=game or auto[:WHITE[:PEAK]] registers HDR10 framebuffers
@@ -2863,6 +2863,86 @@ index 0000000..7031341
 +	0x00050081,0x00000006,0x0000005e,0x00000017,0x0000005d,0x0005008e,0x0000000c,0x0000005f,
 +	0x0000004b,0x0000005e,0x000200fe,0x0000005f,0x00010038
 +};
+-- 
+2.43.0
+
+
+From a7dcf516b1adfe6e84cd3a95161622dc4becf20c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 22:47:01 +0000
+Subject: [PATCH 7/7] wsi/videoout: show HDR10 where param.json can't be read
+
+prospero-win's title sees the console's own file system once it has its /data
+grant, without /app0, so the driver took the title for an SDR one (Clair
+Obscur, 2026-12-30). VideoOut's refusal decides then.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_013tqVSKhZsrkCEVmiczcpup
+---
+ src/vulkan/wsi/wsi_common_videoout.c | 23 +++++++++++++++--------
+ 1 file changed, 15 insertions(+), 8 deletions(-)
+
+diff --git a/src/vulkan/wsi/wsi_common_videoout.c b/src/vulkan/wsi/wsi_common_videoout.c
+index 240ea64..517e38e 100644
+--- a/src/vulkan/wsi/wsi_common_videoout.c
++++ b/src/vulkan/wsi/wsi_common_videoout.c
+@@ -522,11 +522,11 @@ struct wsi_videoout {
+ 
+ /* --- VideoOut ------------------------------------------------------------ */
+ 
+-/* Whether a number of the title's param.json has all of these bits: /app0's
+- * file, or the one PS5_VIDEOOUT_PARAM_JSON names, for a title without /app0
+- * (an elevated process does not see it). */
++/* The value of a number in the title's param.json: /app0's file, or the one
++ * PS5_VIDEOOUT_PARAM_JSON names. False when it can't be read: a title that was
++ * given the console's own file system (prospero-win's) has no /app0 anymore. */
+ static bool
+-videoout_title_declares(const char *key, unsigned long bits)
++videoout_title_number(const char *key, unsigned long *value)
+ {
+    const char *const path = getenv("PS5_VIDEOOUT_PARAM_JSON");
+    FILE *const file = fopen(path != NULL && path[0] != '\0' ? path : "/app0/sce_sys/param.json", "rb");
+@@ -539,14 +539,15 @@ videoout_title_declares(const char *key, unsigned long bits)
+    const char *at = strstr(text, key);
+    if (at == NULL || (at = strchr(at, ':')) == NULL)
+       return false;
+-   const unsigned long value = strtoul(at + 1, NULL, 0);
+-   return (value & bits) == bits;
++   *value = strtoul(at + 1, NULL, 0);
++   return true;
+ }
+ 
+ static bool
+ videoout_title_declares_high_frame_rate(void)
+ {
+-   return videoout_title_declares("\"attribute3\"", VIDEOOUT_ATTRIBUTE3_HIGH_FRAME_RATE);
++   unsigned long attribute3;
++   return videoout_title_number("\"attribute3\"", &attribute3) && (attribute3 & VIDEOOUT_ATTRIBUTE3_HIGH_FRAME_RATE);
+ }
+ 
+ #if defined(__PROSPERO__)
+@@ -580,7 +581,11 @@ videoout_settle_hdr_locked(void)
+          nits[i] = given;
+       at = end;
+    }
+-   if (!videoout_title_declares("\"attribute\"", VIDEOOUT_ATTRIBUTE_HDR)) {
++   /* Where param.json can't be read, whoever set the variable knows the title,
++    * and VideoOut refuses HDR10 framebuffers if it is wrong: SDR ones then. */
++   unsigned long attribute = 0;
++   const bool readable = videoout_title_number("\"attribute\"", &attribute);
++   if (readable && !(attribute & VIDEOOUT_ATTRIBUTE_HDR)) {
+       fprintf(stderr, "wsi/videoout: SDR output: param.json does not say the title shows HDR\n");
+       return;
+    }
+@@ -593,6 +598,8 @@ videoout_settle_hdr_locked(void)
+               (unsigned)result, capability);
+       return;
+    }
++   fprintf(stderr, "wsi/videoout: the display takes HDR10 (%#" PRIx64 "), param.json %s\n", capability,
++           readable ? "says the title shows it" : "can't be read here");
+    out->hdr = true;
+    out->white_nits = (float)nits[0];
+    out->peak_nits = automatic ? (float)MAX2(nits[0], nits[1]) : out->white_nits;
 -- 
 2.43.0
 

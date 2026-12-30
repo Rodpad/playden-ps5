@@ -40,6 +40,9 @@ games HDR10 and scRGB swapchains next to the SDR ones:
 - An SDR or scRGB one is converted by a compute pass when it is presented (`wsi_common_videoout_hdr.comp`), after PSSR,
   frame generation and the overlay. Scaling to the output is done in the same pass.
 
+The driver can't read `param.json` in a running title: once the title has its access to `/data`, there is no `/app0` for it.
+It then trusts the variable, which Playden writes only for a title it has set up for HDR.
+
 If the console refuses the framebuffers all the same, the game shows in SDR. The log's lines start with `wsi/videoout:`,
 for example `a 3840x2160 swapchain shows in HDR10, auto HDR`.
 

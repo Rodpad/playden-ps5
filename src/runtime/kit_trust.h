@@ -13,7 +13,7 @@ namespace playden::runtime {
 inline constexpr const char* kDevelopmentKitId = "playden-kit";
 inline constexpr const char* kDevelopmentKitRoot = "/data/playden/kits/playden-kit";
 inline constexpr const char* kExpectedKitManifestSha256 =
-    "a03d9d517381901dde4ae4c01b9b4927bd39c089ca1cdbe7c921b9063a6e9fad";
+    "0de09dc2b996ec1337ad919a1dc7ad55a6e552ef47fa4db576cbcd2a8f8b4663";
 
 // Ids a kit had before it was renamed: its folder under /data/playden/kits and its manifest's kit_id.
 // A title, bottle or settings publication made from the earlier id belongs to the renamed kit (Update
