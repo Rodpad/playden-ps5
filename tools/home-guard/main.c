@@ -9,6 +9,7 @@
 #include "guard.h"
 
 #include <arpa/inet.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -228,11 +229,25 @@ static int listen_here(void)
     return fd;
 }
 
+static void console_model(char out[64])
+{
+    // The system says nothing about the length; its names are short ones.
+    static char name[1024];
+    // Looked up, not imported: were a system to lack it, the guard would not start at all.
+    int (*const model_name)(char *) = (int (*)(char *))(uintptr_t)dlsym(RTLD_DEFAULT, "sceKernelGetHwModelName");
+    size_t at = 0;
+
+    memset(name, 0, sizeof name);
+    if (!model_name || model_name(name) != 0) name[0] = '\0';
+    for (; at < 63 && name[at] >= 0x20 && name[at] <= 0x7e; ++at) out[at] = name[at];
+    out[at] = '\0';
+}
+
 // Returns 1 when the guard was asked to end.
 static int answer(int listener)
 {
     const struct timeval limit = {0, 200000};
-    char line[32] = "", text[32];
+    char line[32] = "", text[GUARD_ANSWER_BYTES], model[64];
     const int fd = accept(listener, NULL, NULL);
     ssize_t got;
     int size;
@@ -241,7 +256,12 @@ static int answer(int listener)
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof limit);
     got = recv(fd, line, sizeof line - 1, 0);
-    size = snprintf(text, sizeof text, "home-guard=%d\n", GUARD_VERSION);
+    if (got > 0 && strncmp(line, "model\n", 6) == 0) {
+        console_model(model);
+        size = snprintf(text, sizeof text, "model=%s\n", model);
+    } else {
+        size = snprintf(text, sizeof text, "home-guard=%d\n", GUARD_VERSION);
+    }
     if (got > 0) send(fd, text, (size_t)size, 0);
     close(fd);
     return got > 0 && strncmp(line, "quit\n", 5) == 0;

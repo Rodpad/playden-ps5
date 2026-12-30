@@ -239,7 +239,15 @@ bool SettingShown(const SettingDefinition& definition, const KitCapabilities& ki
 // the network.
 void SetOnlineSteamEnabled(bool enabled);
 bool OnlineSteamEnabled();
-// Whether a setting's choice is offered at all (Steam features = Online only with online-steam).
+// Whether this console can run PSSR: false once Playden knows it is no PS5 Pro (tools/home-guard names the model). Until
+// then, or when the model can't be read, true, so a PS5 Pro never loses the choice. Without it FSR/XeSS upscaling has no
+// PSSR, and a game set to it uses its own upscaler.
+void SetConsoleHasPssr(bool has);
+bool ConsoleHasPssr();
+// The same from the model the system names: false for a PS5 that isn't a Pro, true for a Pro and for a name of no kind
+// known here.
+bool ConsoleModelHasPssr(std::string_view model);
+// Whether a setting's choice is offered at all (Steam features = Online only with online-steam, PSSR only on a PS5 Pro).
 bool SettingChoiceOffered(std::string_view id, std::string_view value);
 // Whether a player's or preset's value is no choice at all (Graphics = Automatic, #1525): the value under it applies (a
 // preset's, else the recipe's or the game probe's), so the profile never gets a bare auto that the title shell draws

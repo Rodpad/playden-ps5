@@ -1110,11 +1110,14 @@ bool SettingShown(const SettingDefinition& definition, const KitCapabilities& ki
   if (!OnlineSteamEnabled() &&
       (definition.id == "steam_sign_in" || definition.id == "game_invites" || definition.id == "steam_network"))
     return false;
+  // With PSSR gone, the row would only have the game's own.
+  if (!ConsoleHasPssr() && (definition.id == "fsr_upscaling" || definition.id.rfind("pssr_scale", 0) == 0)) return false;
   return definition.id.rfind("button.", 0) != 0 && definition.id != "program" && definition.id != "library_overrides";
 }
 
 namespace {
 std::atomic<bool> online_steam_enabled{false};
+std::atomic<bool> console_has_pssr{true};
 }  // namespace
 
 void SetOnlineSteamEnabled(bool enabled) { online_steam_enabled = enabled; }
@@ -1122,8 +1125,18 @@ void SetOnlineSteamEnabled(bool enabled) { online_steam_enabled = enabled; }
 bool OnlineSteamEnabled() { return online_steam_enabled; }
 
 bool SettingChoiceOffered(std::string_view id, std::string_view value) {
+  if (id == "fsr_upscaling" && value == "pssr") return ConsoleHasPssr();
   return id != "steam_features" || value != "online" || OnlineSteamEnabled();
 }
+
+bool ConsoleModelHasPssr(std::string_view model) {
+  // "CFI-7021 B01Y": CFI-7xxx is the PS5 Pro. A name of another kind (a development kit's) says nothing.
+  return model.substr(0, 4) != "CFI-" || model.size() < 5 || model[4] == '7';
+}
+
+void SetConsoleHasPssr(bool has) { console_has_pssr = has; }
+
+bool ConsoleHasPssr() { return console_has_pssr; }
 
 bool ChoiceFollowsGame(std::string_view id, std::string_view value) { return id == "graphics" && value == "auto"; }
 
@@ -1421,7 +1434,8 @@ bool ValidateSettingValue(const GameRecipe& recipe, std::string_view id, std::st
   if (id == "launch_option") return FindEntry(recipe, value) ? true : fail("not a launch option of this game");
   if (definition->kind == SettingKind::kChoice) {
     // A saved Online is ignored, not applied, while online-steam is off.
-    if (!SettingChoiceOffered(id, value)) return fail("needs online-steam in features.txt");
+    if (!SettingChoiceOffered(id, value))
+      return fail(id == "fsr_upscaling" ? "needs a PS5 Pro" : "needs online-steam in features.txt");
     for (const auto& choice : definition->choices)
       if (choice.value == value) return true;
     return fail("not one of the choices");
@@ -1681,8 +1695,9 @@ bool BuildEffectiveSettings(const GameRecipe& recipe, const SettingsPreset* pres
       // the recipe's), never an auto the title shell would draw with GDI (#1525).
       if (kind != ValueSource::kRecipe && ChoiceFollowsGame(definition.id, found->second)) return true;
       std::string reason;
-      // A recipe's Online while online-steam is off is ignored, as a saved one is: the game keeps working.
-      if (kind == ValueSource::kRecipe && !SettingChoiceOffered(definition.id, found->second)) return true;
+      // A recipe's or preset's choice that isn't offered here (Online while online-steam is off, PSSR shared from a PS5
+      // Pro) is ignored, as a saved one is: the game keeps working.
+      if (kind != ValueSource::kUser && !SettingChoiceOffered(definition.id, found->second)) return true;
       if (!ValidateSettingValue(recipe, definition.id, found->second, &reason)) return false;
       value.value = found->second;
       value.source = kind;

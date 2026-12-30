@@ -97,6 +97,7 @@
 #include <optional>
 #include <strings.h>
 #include <sys/stat.h>
+#include <chrono>
 #include <thread>
 #include <unistd.h>
 
@@ -1882,7 +1883,10 @@ int main() {
                 playden::app::AppendLogLine(log_root, "launch.log", "home start title=" + *home_start + " set up for another PS5 user");
             services.SetPs5User(home_start.value_or(std::string()), home_start ? home_title_name(*home_start) : std::string());
             // Watches for a game started from Home that is set up for another PS5 user (tools/home-guard).
-            home_guard = std::thread([payload = paths.title_root + "/home-guard.elf"] {
+            if (const auto model = playden::runtime::KeptConsoleModel(paths.runtime_data_root + "/runtime-state"))
+                playden::runtime::SetConsoleHasPssr(playden::runtime::ConsoleModelHasPssr(*model));
+            home_guard = std::thread([payload = paths.title_root + "/home-guard.elf",
+                                      state_root = paths.runtime_data_root + "/runtime-state"] {
                 playden::ps5::HomeGuardConfig config;
                 config.ask = playden::ps5::AskHomeGuard;
                 config.log = [](const std::string& line) { playden::app::AppendLogLine(log_root, "launch.log", line); };
@@ -1900,7 +1904,17 @@ int main() {
                     }
                     return playden::ps5::SendToPayloadLoader(elf, error);
                 };
-                (void)playden::ps5::EnsureHomeGuard(config);
+                // The model decides whether PSSR is offered; kept for the next start, when the guard may answer late.
+                if (!playden::ps5::EnsureHomeGuard(config)) return;
+                std::optional<std::string> model;
+                for (int tries = 0; tries < 20 && !model; ++tries) {
+                    if (tries) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    model = playden::ps5::ConsoleModel(config);
+                }
+                playden::app::AppendLogLine(log_root, "launch.log", "console model=" + model.value_or("unknown"));
+                if (!model) return;
+                playden::runtime::SetConsoleHasPssr(playden::runtime::ConsoleModelHasPssr(*model));
+                (void)playden::runtime::KeepConsoleModel(state_root, *model);
             });
         }
         services.SetDownloadServers(&servers);

@@ -178,6 +178,18 @@ bool SetOpenAfterGame(const fs::path& state_root, Ps5UserId user, bool on) {
   return WriteText(folder, Ps5UserText(user), "1\n");
 }
 
+bool KeepConsoleModel(const fs::path& state_root, const std::string& model) {
+  if (KeptConsoleModel(state_root) == model) return true;
+  return WriteText(state_root, "console-model", model + "\n");
+}
+
+std::optional<std::string> KeptConsoleModel(const fs::path& state_root) {
+  auto text = ReadText(state_root, "console-model");
+  if (!text || text->size() < 2 || text->back() != '\n') return std::nullopt;
+  text->pop_back();
+  return text;
+}
+
 std::optional<std::string> TakeHomeStart(const fs::path& state_root, Ps5UserId user, std::int64_t unix_now) {
   const auto text = ReadText(state_root, kHomeStartFile);
   if (!text) return std::nullopt;

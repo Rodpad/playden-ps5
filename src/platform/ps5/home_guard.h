@@ -22,6 +22,10 @@ struct HomeGuardConfig {
 // with whatever account is in place, as it did before there was a guard.
 bool EnsureHomeGuard(const HomeGuardConfig& config);
 
+// The console's model as the system names it ("CFI-7021 B01Y"), which only a payload can read. nullopt when the guard
+// doesn't answer or the system gave none.
+std::optional<std::string> ConsoleModel(const HomeGuardConfig& config);
+
 // The real `ask`: 127.0.0.1, with a short limit on each step.
 std::optional<std::string> AskHomeGuard(const std::string& request);
 

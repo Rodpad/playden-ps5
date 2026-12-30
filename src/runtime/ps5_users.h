@@ -61,6 +61,10 @@ void RemoveTitleUser(const std::filesystem::path& state_root, const std::string&
 // (GUARD_AFTER_GAME_DIR). False when it could not be made or removed.
 bool SetOpenAfterGame(const std::filesystem::path& state_root, Ps5UserId user, bool on);
 
+// The console's model as the guard last named it ("console-model"), for the time before it answers.
+bool KeepConsoleModel(const std::filesystem::path& state_root, const std::string& model);
+std::optional<std::string> KeptConsoleModel(const std::filesystem::path& state_root);
+
 // The game home-guard.elf sent to Playden, to be started once this user's saves and account are in place. The request
 // is gone after this; one that is old or another user's is dropped.
 std::optional<std::string> TakeHomeStart(const std::filesystem::path& state_root, Ps5UserId user, std::int64_t unix_now);
