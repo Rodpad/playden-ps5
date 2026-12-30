@@ -16,8 +16,9 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def put(source, target):
-    mode = target.stat().st_mode & 0o7777 if target.exists() else 0o644
+def put(source, target, mode=0o644):
+    if target.exists():
+        mode = target.stat().st_mode & 0o7777
     shutil.copyfile(source, target)
     os.chmod(target, mode)
 
@@ -59,7 +60,7 @@ def main():
 
     runtime = args.output / manifest["runtime"]["path"]
     put(args.driver, runtime / "lib/wine/x86_64-unix/libvulkan.prx")
-    put(args.imports, runtime / "lib/wine/x86_64-unix/pw_psml.prx")
+    put(args.imports, runtime / "lib/wine/x86_64-unix/pw_psml.prx", 0o755)
     for name in LIBRARIES:
         put(args.libraries / name, runtime / "lib/wine/x86_64-windows" / name)
     for side in ("x86_64-unix", "x86_64-windows"):
@@ -68,6 +69,11 @@ def main():
     inventory = {path.relative_to(runtime).as_posix(): digest(path) for path in runtime.rglob("*")
                  if path.is_file() and path.name != "runtime-inventory.json"}
     dump(runtime / "runtime-inventory.json", inventory)
+
+    # The console refuses to load a module it may not execute (0x8002000d).
+    for path in args.output.rglob("*.prx"):
+        if not path.stat().st_mode & 0o100:
+            raise SystemExit("not executable: " + str(path))
 
     manifest["capabilities"] = sorted(set(manifest["capabilities"]) | {"fsr-pssr"})
     files = []
